@@ -100,8 +100,7 @@ func (s *Server) alphaSearchBody(w http.ResponseWriter, r *http.Request, body []
 	s.alphaSearchHere(w, r, q, note)
 }
 
-// searchTarget is where a web.run search goes: the provider, its model
-// as it knows it, and the address its search is at.
+// searchTarget holds the provider, the routed model, and the search URL.
 type searchTarget struct {
 	p     provider.Provider
 	model string
@@ -230,12 +229,15 @@ func (s *Server) alphaSearchAsked(w http.ResponseWriter, r *http.Request, body [
 	var errs []string
 	for _, t := range ts {
 		on, model := t.p, t.model
+		sentModel := model
 		who := on.Name + ": "
-		if on.Account != nil {
+		if on.Account == nil {
+			sentModel = provider.UpstreamName(on, model)
+		} else {
 			who = "OpenAI (" + on.Account.User + "): "
 		}
 		ctx := on.Via(r.Context())
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url, bytes.NewReader(withModel(body, model)))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url, bytes.NewReader(withModel(body, sentModel)))
 		if err != nil {
 			errs = append(errs, who+err.Error())
 			continue

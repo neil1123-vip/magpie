@@ -172,6 +172,13 @@ func TestClaudePicksOfEveryModelTakeOnesListedSince(t *testing.T) {
 	if p, _ := find(All(), "claude"); !slices.Equal(p.PickedFrom, []string{"claude-opus-5-5"}) {
 		t.Fatalf("listed after a Save of the same picks: %v", p.PickedFrom)
 	}
+	p.Models = []string{"claude-sonnet-5-5", "claude-opus-5-5"}
+	if err := Save(p); err != nil {
+		t.Fatal(err)
+	}
+	if got := claudeExposed(t); !slices.Equal(got, []string{"claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"}) {
+		t.Fatalf("reordering the saved picks after Haiku was added: %v", got)
+	}
 	// Haiku 5.5, listed since and shown ticked, unticked: it stays out
 	// (Alex on Discord, OpenCode Go's free models)
 	if err := SetModels("claude", []string{"claude-opus-5-5", "claude-sonnet-5-5"}); err != nil {

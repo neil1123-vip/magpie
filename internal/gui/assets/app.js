@@ -9450,9 +9450,9 @@ const modelAPIs = (p) => {
 function pickedOf(p) {
   const on = p.models.filter((m) => m.on);
   if (!Array.isArray(p.chosen)) return on.map((m) => m.id); // no picks said: those served, as before
-  const picks = new Set(p.chosen);
   // one with no URL for its API stays picked (#2094)
-  return p.models.filter((m) => (m.on || m.noAPI) && picks.has(m.id)).map((m) => m.id);
+  const known = new Set(p.models.filter((m) => m.on || m.noAPI).map((m) => m.id));
+  return p.chosen.filter((id) => known.has(id));
 }
 
 // baseAPIOf: the API a saved Base URL is shown as, the saved pick first (01huadalang).
@@ -10081,10 +10081,28 @@ function drawEditor(p, presetID) {
   if (p?.cline || (isNew && pr?.id === "clinepass")) advIn.append(...upstreamField());
 
   // a relay that searches the web as its vendor does gets a client's search as sent (#359)
+  const testDraft = () => {
+    const proxy = proxyOfDraft();
+    if (proxy === null) throw new Error(t("Proxy: type its address, like http://127.0.0.1:7890"));
+    const own = accountProxiesOfDraft();
+    if (own.missing) {
+      const line = ed.querySelector(`.acct-proxy[data-key="${own.missing}"]`);
+      throw new Error(t("Proxy of {user}: type its address, like http://127.0.0.1:7890", { user: line?.querySelector(".who")?.textContent || own.missing }));
+    }
+    const body = { ...asTyped(), id: p?.id, picked: (p ? chosenIds() : draft.extra || []).slice(0, DETECT_MAX), authHeader: draft.authHeader || "", proxy, accountProxies: own.map };
+    if (!p && pr) {
+      for (const k of ["chat", "responses", "anthropic", "gemini"]) {
+        if (draft[k] === undefined && !body[k]) body[k] = (pr[k] || "").trim();
+      }
+    }
+    if (!p && draft.copyOf) Object.assign(body, { new: true, copyOf: draft.copyOf });
+    return body;
+  };
   if (custom) {
     const [stk, scb] = tick(t("Searches the web by itself"), !!draft.searches);
     scb.onchange = () => { draft.searches = scb.checked; };
-    const row = field(t("Web search"), stk, t("For a relay in front of Anthropic's or OpenAI's API: Claude Code's WebSearch and Codex's web_search and web.run go to it as sent, not through magpie's search. magpie doesn't automatically search with it for other models, but you can name it as the searcher."));
+    const search = nativeTestField(stk, "search", testDraft);
+    const row = field(t("Web search"), search, t("For a relay in front of Anthropic's or OpenAI's API: Claude Code's WebSearch and Codex's web_search and web.run go to it as sent, not through magpie's search. magpie doesn't automatically search with it for other models, but you can name it as the searcher."));
     showSearch = () => { for (const e of row) e.style.display = searchable() ? "" : "none"; };
     showSearch();
     advIn.append(...row);
@@ -10338,7 +10356,7 @@ function drawEditor(p, presetID) {
     if (!decideOnly(p || pr)) advIn.append(...outputField(p));
     if (!decideOnly(p || pr)) {
       advIn.append(...compactField(p));
-      const [row, refresh] = nativeCompactionField(carriesCompaction);
+      const [row, refresh] = nativeCompactionField(carriesCompaction, testDraft);
       advIn.append(...row);
       showCompaction = refresh;
     }
@@ -10703,14 +10721,71 @@ function outputField(p, at = el("span")) {
 
 // nativeCompactionField: Codex's own compaction on the provider (#1099),
 // where the wire carries it; show says when, for typed URLs
-function nativeCompactionField(show) {
+function nativeCompactionField(show, probe) {
   const [ntk, ncb] = tick(t("Codex compacts on this provider"), !!draft.nativeCompaction);
   ntk.classList.add("native-compaction");
   ncb.onchange = () => { draft.nativeCompaction = ncb.checked; };
-  const row = field(t("Compaction"), ntk, t("Codex's compaction is asked of this provider as Codex sent it, and the summary it seals goes back to Codex unchanged. Off, magpie writes the summary. A conversation compacted this way continues only on this provider and account: another is refused with an error, never sent without the context."), t("A conversation compacted this way continues only on this provider and account."));
+  const hint = el("div");
+  hint.append(
+    el("div", "", t("When on, Codex's compaction request and the provider's encrypted summary pass through unchanged. The conversation can continue only on the provider and account that made the summary; if unavailable, magpie returns an error without dropping the context.")),
+    el("div", "", t("When off, magpie generates a text summary. The conversation can then continue through magpie across accounts and providers.")),
+  );
+  const row = field(t("Compaction"), probe ? nativeTestField(ntk, "compaction", probe) : ntk, hint, t("A conversation compacted this way continues only on this provider and account."));
   const refresh = () => { for (const e of row) e.style.display = show() ? "" : "none"; };
   refresh();
   return [row, refresh];
+}
+
+function nativeTestField(control, kind, form) {
+  const words = kind === "search" ? {
+    check: "Check search",
+    title: "Test Codex web.run (/alpha/search) and Anthropic Messages search with the current form. Uses the provider's quota. Nothing is saved.",
+    ok: "Native search confirmed",
+    failed: "Search request failed",
+    unknown: "Not confirmed: no native search result returned",
+    note: "Only the tested model and key are checked. Tick the option yourself to use native search.",
+  } : {
+    check: "Check compaction",
+    title: "Send a native compaction request with the form as typed. Uses the provider's quota; nothing is saved.",
+    ok: "Native compaction confirmed",
+    failed: "Compaction request failed",
+    unknown: "Not confirmed: no encrypted compaction returned",
+    note: "Only the tested model and key are checked. Tick the option yourself to use native compaction.",
+  };
+  const wrap = el("div", "detect native-test " + kind + "-test");
+  const controls = el("div", "detect-row");
+  const test = el("button", "text action", t(words.check));
+  test.type = "button";
+  test.title = t(words.title);
+  controls.append(control, test);
+  const out = el("div", "native-test-out");
+  out.hidden = true;
+  out.setAttribute("role", "status");
+  out.setAttribute("aria-live", "polite");
+  wrap.append(controls, out);
+  test.onclick = async () => {
+    if (test.disabled) return;
+    const xb = extraBodyOf(draft.extraBody);
+    if (xb.error) { out.hidden = false; out.replaceChildren(el("div", "hint err", xb.error)); return; }
+    test.disabled = true;
+    test.classList.add("busy");
+    out.hidden = false;
+    out.replaceChildren(el("div", "hint", t("Checking…")));
+    try {
+      const r = await api("provider/test-" + kind, form());
+      out.replaceChildren();
+      for (const x of r.results) {
+        const result = el("div", "hint " + (x.ok ? "ok" : x.error ? "err" : "warn"));
+        const endpoint = kind === "search" && x.protocol === "responses" ? "Codex web.run (/alpha/search)" : apiLabel(x.protocol);
+        const label = endpoint + (x.model ? " · " + x.model : "");
+        result.textContent = label + " · " + (x.ok ? t(words.ok) : x.error ? t(words.failed) + ": " + (x.status ? x.status + " · " : "") + t(x.error) : t(words.unknown));
+        out.append(result);
+      }
+      out.append(el("div", "hint", t(words.note)));
+    } catch (e) { out.replaceChildren(el("div", "hint err", e.message)); }
+    finally { test.disabled = false; test.classList.remove("busy"); }
+  };
+  return wrap;
 }
 
 // compactField is the editor's Compact at (#876): where Codex and Claude
@@ -11544,6 +11619,7 @@ const queuedSaid = (x) => t("Queued at its vendor, not answered: {queue}", { que
 // (no status), such as an account set not to serve the model, in the
 // window's language (xybioinfo on X)
 const testSaid = (x) => { const e = x.error || "", w = t(e); return x.status ? `${x.status} · ${tHint(e)}` : w !== e ? w : tHint(e); };
+let pickedOrder;
 function renderModels(p) {
   // a chip's dot: how its model answered, when it has been asked
   const tested = (c, id) => {
@@ -11631,6 +11707,8 @@ function renderModels(p) {
   };
   const box = el("div", "models");
   const chips = el("div", "mchips");
+  const arrange = () => pickedOrder?.arrangeModels(chips, draft, draw);
+  if (!pickedOrder) import("./pickedorder.js").then((m) => { pickedOrder = m; if (chips.isConnected) arrange(); }, () => {});
   const names = el("div", "mnames");
   names.dataset.provider = p.id;
   const q = p.models.length > 24 ? input("", t("filter {n} models…", { n: p.models.length })) : null;
@@ -11661,9 +11739,10 @@ function renderModels(p) {
     if (chips.isConnected) measure();
     else queueMicrotask(() => chips.isConnected ? measure() : requestAnimationFrame(measure));
   };
-  const draw = () => {
+  const draw = (keepPositions = false) => {
     if (agentMenu && chips.contains(agentMenu.anchor)) closeAgentMenu();
     if (draft.chosen[0]) draft.picking = false;
+    const positions = keepPositions ? [...chips.children].map((c) => c.dataset.modelId) : [];
     chips.replaceChildren();
     const f = (q?.value || "").trim().toLowerCase();
     let shown = 0, hidden = 0, unpicked = 0;
@@ -11677,8 +11756,7 @@ function renderModels(p) {
     // models that would read alike say what tells them apart (modelTells)
     const tells = modelTells(p.models);
     // by maker, the newest first (modelorder.js; WJaunita45604 on X)
-    const mo = window.modelOrder ? modelOrder(p.models, chips) : void import("./modelorder.js").then(() => chips.isConnected && draw(), () => {});
-    const put = mo ? mo.put : (c) => chips.append(c);
+    const mo = window.modelOrder ? modelOrder(p.models) : void import("./modelorder.js").then(() => chips.isConnected && draw(), () => {});
     // a filter is a search: what it doesn't match is left out
     for (const m of mo ? mo.list : p.models) {
       const on = draft.chosen.includes(m.id);
@@ -11688,6 +11766,7 @@ function renderModels(p) {
       if (shown >= 80 && !f && !showAll && !on) { hidden++; continue; }
       const off = m.disabled;
       const c = el("button", "mchip pick" + (on ? " on" : served.has(m.id) ? " auto" : "") + (noAPI(m) || off ? " noapi" : ""));
+      c.dataset.modelId = m.id;
       c.append(el("span", "", m.name && m.name !== m.id ? m.name : m.id));
       if (off) c.append(el("span", "badge", t("disabled")));
       const tell = tellTag(rawId(m) || tells.get(m.id));
@@ -11732,30 +11811,56 @@ function renderModels(p) {
       // one the list doesn't serve joins those it does: a relay's 25th
       // model clicked left the 24 served out (onkashiko on X), where the
       // TUI's toggle adds it to them
-      c.onclick = () => {
+      c.onclick = (e) => {
+        if (e.detail && c.dataset.dragged) return;
         draft.chosen = on ? draft.chosen.filter((x) => x !== m.id) : [...served.has(m.id) ? [] : served, ...draft.chosen, m.id];
+        if (!on) {
+          for (let next = c.nextElementSibling; next; next = next.nextElementSibling) {
+            if (!next.matches(".mchip.on")) continue;
+            draft.chosen.splice(draft.chosen.indexOf(next.dataset.modelId), 0, draft.chosen.pop());
+            break;
+          }
+        }
         draft.none = true;
         unpickedShown = p.id;
-        draw();
+        draw(true);
       };
-      put(c, m);
+      if (m.context > 0) c.title = [c.title, t("holds {n} tokens", { n: m.context.toLocaleString(intlLang()) })].filter(Boolean).join("\n");
+      chips.append(c);
       shown++;
     }
     for (const id of draft.chosen) {
       if (p.models.some((m) => m.id === id) || (f && !id.toLowerCase().includes(f))) continue;
       const c = el("button", "mchip on own");
+      c.dataset.modelId = id;
       c.append(el("span", "", id));
       c.title = t("Added by hand");
       tested(c, id);
       menu(c, id);
-      c.onclick = () => { draft.chosen = draft.chosen.filter((x) => x !== id); draft.none = true; draw(); };
-      put(c, { id });
+      c.onclick = (e) => {
+        if (e.detail && c.dataset.dragged) return;
+        draft.chosen = draft.chosen.filter((x) => x !== id);
+        draft.none = true;
+        draw();
+      };
+      chips.append(c);
     }
     if (hidden || unpicked) chips.append(showRest(hidden || unpicked, () => { if (unpicked) unpickedShown = p.id; else showAll = true; draw(); }));
     if (!p.models.length && !draft.chosen[0]) chips.append(el("span", "hint", t(emptyModelsHint(p))));
     // the list is of models agents chat with: image, embedding and speech
     // models are left out of it, and an image model is set in Settings
     else if (f && !chips.children.length) chips.append(el("span", "hint", t("No model here matches “{q}”. Image, embedding and speech models aren't listed, as agents can't chat with them: pick an image model in Settings › Models › Images.", { q: q.value.trim() })));
+    // Use the saved pick order from the first paint. A click keeps the current
+    // positions so the chip under the pointer doesn't change when toggled.
+    const slots = [...chips.querySelectorAll(".mchip")];
+    const byID = new Map(slots.map((c) => [c.dataset.modelId, c]));
+    const order = positions.length ? [...new Set([...positions, ...byID.keys()])].map((id) => byID.get(id)).filter(Boolean) : [...slots];
+    const picks = draft.chosen.map((id) => byID.get(id)).filter(Boolean);
+    let pick = 0;
+    order.forEach((c, i) => { if (c.classList.contains("on")) order[i] = picks[pick++]; });
+    if (order.some((c, i) => c !== slots[i])) chips.prepend(...order);
+    if (!picksOnly) mo?.label(chips);
+    arrange();
     drawNames();
     drawFold();
     drawWorkOn();
@@ -12260,7 +12365,7 @@ function renderModels(p) {
   };
   if (!decideOnly(p)) { box.append(serves); queueMicrotask(drawServes); }
   if (q || p.models.length > 1) {
-    if (q) { q.oninput = draw; bulk.prepend(q); }
+    if (q) { q.oninput = () => draw(); bulk.prepend(q); }
     box.append(bulk);
   }
   box.append(chips, fold, names);

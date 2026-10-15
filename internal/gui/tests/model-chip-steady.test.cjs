@@ -77,6 +77,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             await editor.locator(".mchips-rest").click();
             await page.waitForFunction((n) => document.querySelectorAll("#modal:not([hidden]) .editor .mchips .mchip").length === n, models.length);
           }
+          await page.evaluate(async () => { await document.fonts.ready; });
+          await chips.first().scrollIntoViewIfNeeded();
           // each chip's box within the list's own content, so that a scroll
           // of the page or the list (the click brings a chip into view at
           // 420px) is not counted as a chip moving

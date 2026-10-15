@@ -4436,6 +4436,12 @@ body:not(.side-nav) #addSheet > .row-head.stuck::before { opacity: 1; box-shadow
 .detect-out .detect-say.warn { color: var(--amber); }
 .detect-out .detect-say.err { color: var(--red); }
 .detect-row .detect-each { flex: none; }
+.native-test .detect-row { flex-wrap: wrap; }
+.native-test-out[hidden] { display: none; }
+.native-test-out .hint { overflow-wrap: anywhere; }
+.native-test-out .ok { color: var(--green); }
+.native-test-out .warn { color: var(--amber); }
+.native-test-out .err { color: var(--red); }
 .add-models .detect-row input { flex: 1; min-width: 0; }
 .add-models-list { max-height: 260px; overflow-y: auto; }
 .add-models-list .hint.err { color: var(--red); }
@@ -4496,6 +4502,17 @@ body:not(.side-nav) #addSheet > .row-head.stuck::before { opacity: 1; box-shadow
 .mchip.pick::before { content: "✓"; font-size: 10px; margin-right: -1px; visibility: hidden; }
 .mchip.pick.on { font-weight: inherit; }
 .mchip.pick.on::before { visibility: visible; }
+.mchip.mchip-sortable { cursor: grab; }
+.mchip-grip { display: none; }
+@media (any-pointer: coarse) {
+  .mchip[data-model-id] { position: relative; padding-right: 24px; }
+  .mchip-grip { display: grid; place-items: center; position: absolute; inset: 0 2px 0 auto; width: 18px; touch-action: none; }
+  .mchip-grip::before { content: ""; pointer-events: none; width: 6px; height: 11px; background: radial-gradient(circle, currentColor .9px, transparent 1.2px) 0 0 / 3px 3.75px; }
+}
+.mchips.sorting-models .mchip { cursor: grabbing; }
+.mchips.sorting-models .mchip[data-dragged] { opacity: .4; }
+.mchip[data-model-drop="before"] { box-shadow: inset 3px 0 var(--accent); }
+.mchip[data-model-drop="after"] { box-shadow: inset -3px 0 var(--accent); }
 /* what tells a model from others of the same name (modelTells): quiet,
    after the name, never in the accent of a pick */
 .mchip .mtell { color: var(--muted); font-weight: calc(400 + var(--ui-shift, 0)); font-size: 10.5px; }

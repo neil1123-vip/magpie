@@ -2877,7 +2877,7 @@ Codex's web.run on any other model (its `POST /v1/alpha/search`, or under
 the turn would go to is a key+URL relay with a Responses base set to search
 by itself (`Searches`, "Searches the web by itself"; `upstreamSearches`).
 Then [`relaySearchers`](../../internal/gateway/codex_search.go) sends the
-body as Codex sent it, with the bare model, to `<Responses base>/alpha/search`
+body as Codex sent it, with the model name configured for that relay, to `<Responses base>/alpha/search`
 with the relay's key, Codex's turn headers, its originator and the agent's
 User-Agent, and its 2xx reply goes back as it came (YIXIE233 on X: a relay
 in front of a ChatGPT pool that serves `/v1/alpha/search`). A group goes by

@@ -1,5 +1,5 @@
 // #6635 accepts a tooltip for the windows below the large-context badge
-// Run the production model-list insertion without a browser
+// Run the production model-chip tooltip update without a browser.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -7,23 +7,18 @@ const vm = require("node:vm");
 const { test } = require("node:test");
 
 const assets = path.resolve(__dirname, "../assets");
-const source = fs.readFileSync(path.join(assets, "modelorder.js"), "utf8");
+const source = fs.readFileSync(path.join(assets, "app.js"), "utf8")
+  .split("\n").find((line) => line.includes('if (m.context > 0) c.title ='));
+assert.ok(source, "the provider model picker sets a tooltip on its chip");
 const words = vm.runInNewContext(fs.readFileSync(path.join(assets, "i18n.js"), "utf8") + "; I18N");
 
 function formatter(lang) {
   const page = {
-    window: {},
-    el: (tag, cls, text) => ({ textContent: text, className: cls }),
     intlLang: () => lang,
     t: (s, vars) => (words[lang]?.[s] || s).replace("{n}", vars.n),
   };
-  vm.runInNewContext(source, page);
   return (context, name, chip) => {
-    const model = { id: "vendor/model", name, context };
-    const children = [];
-    const order = page.window.modelOrder([model], { append: (child) => children.push(child) });
-    order.put(chip, model);
-    assert.equal(children[0], chip, "the tooltip is applied to the actual model chip being inserted");
+    vm.runInNewContext(source, { ...page, m: { name, context }, c: chip });
   };
 }
 

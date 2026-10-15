@@ -75,9 +75,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         names: zh ? "模型设置" : "Model settings", auto: zh ? "自动" : "Auto", unsaved: zh ? "未保存" : "unsaved", save: zh ? "保存" : "Save",
         ms: zh ? "321 毫秒" : "321 ms",
       };
-      await page.locator(".row.provider").click();
+      await page.locator(".row.provider", { hasText: "Relay" }).click();
       const ed = page.locator(".editor");
-      await ed.locator(".detect").waitFor();
+      await ed.locator(".detect:not(.native-test)").waitFor();
       const row = (id) => page.locator(".mname", { has: page.locator("code", { hasText: id }) });
       // a click that leaves the page, and the button, where they were
       const still = async (loc, what) => {

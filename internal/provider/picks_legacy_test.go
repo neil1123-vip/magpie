@@ -132,3 +132,38 @@ func TestLegacyPicksOfEveryModelGetPickedFromAtSave(t *testing.T) {
 		t.Fatalf("m3 listed after the Save: picks %v (listed with them %v)", got, q.PickedFrom)
 	}
 }
+
+func TestReorderedPicksKeepUnpickedModelOut(t *testing.T) {
+	providerFileHome(t)
+	t.Cleanup(catalog.Reset)
+	const base = "http://127.0.0.1:1/v1"
+	models := []catalog.Model{{ID: "a"}, {ID: "b"}, {ID: "c"}}
+	if err := catalog.SaveLive("relay", base, models); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(Provider{ID: "relay", Name: "Relay", Chat: base, Key: "sk-test", Models: []string{"a", "b"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.SaveLive("relay", base, models[:2]); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Find("relay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"b", "a"}
+	p.Models = want
+	if err := SaveWithRevision(*p, p.SaveRevision); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.SaveLive("relay", base, models); err != nil {
+		t.Fatal(err)
+	}
+	p, err = Find("relay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := modelIDs(p.Exposed()); !slices.Equal(got, want) {
+		t.Fatalf("models exposed after reordering and c returning: %v, want %v", got, want)
+	}
+}

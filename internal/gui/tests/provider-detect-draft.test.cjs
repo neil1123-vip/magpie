@@ -85,10 +85,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.locator("#addProvider").click();
         await page.locator("#addSheet .row-head .custom").click();
         const ed = page.locator(".editor.new");
-        await ed.locator(".detect").waitFor();
-        const detect = ed.getByRole("button", { name: T("Detect APIs"), exact: true });
-        const each = ed.getByRole("button", { name: T("Each picked model"), exact: true });
-        const out = ed.locator(".detect-out");
+        const probe = ed.locator(".detect:not(.native-test)");
+        await probe.waitFor();
+        const detect = probe.getByRole("button", { name: T("Detect APIs"), exact: true });
+        const each = probe.getByRole("button", { name: T("Each picked model"), exact: true });
+        const out = probe.locator(".detect-out");
         const say = out.locator(".detect-say");
         const detects = () => posts.filter((p) => p.path === "/api/provider/detect");
 
@@ -111,7 +112,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert.equal(await say.getAttribute("class"), `hint detect-say ${kind}`, what);
           assert.equal(await say.textContent(), text, what);
           // in the form, under the buttons, not a toast at the top
-          const [row, hint] = await Promise.all([ed.locator(".detect-row").first().boundingBox(), say.boundingBox()]);
+          const [row, hint] = await Promise.all([probe.locator(".detect-row").first().boundingBox(), say.boundingBox()]);
           assert(hint.y >= row.y + row.height - 1, what + " is under the buttons");
           assert(hint.x >= 0 && hint.x + hint.width <= width + 0.5, what + " runs off the side");
         };
@@ -166,7 +167,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
         assert.equal(posts.filter((p) => p.path !== "/api/provider/detect").length, 0, `nothing but detect posted: ${posts.map((p) => p.path)}`);
         assert.equal(await page.locator("select").count(), 0, "no native select");
-        const border = await page.evaluate(() => [...document.querySelectorAll(".editor.new .detect, .editor.new .detect *")].map((e) => getComputedStyle(e).borderLeftWidth).filter((b) => parseFloat(b) > 1));
+        const border = await probe.evaluate((el) => [el, ...el.querySelectorAll("*")].map((e) => getComputedStyle(e).borderLeftWidth).filter((b) => parseFloat(b) > 1));
         assert.deepEqual(border, [], "no left-border accent");
         assert(await page.evaluate(() => document.scrollingElement.scrollWidth <= innerWidth), "no sideways scroll");
         assert.deepEqual(errors, []);

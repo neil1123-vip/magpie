@@ -101,9 +101,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         via: zh ? "m-both 通过 Responses 协议在 123 毫秒内响应" : "m-both answered via Responses in 123 ms",
         viaTitle: zh ? "通过 Responses 协议在 123 毫秒内响应" : "Answered via Responses in 123 ms",
       };
-      await page.locator(".row.provider").click();
+      await page.locator(".row.provider", { hasText: "Relay" }).click();
       const ed = page.locator(".editor");
-      await ed.locator(".detect").waitFor();
+      await ed.locator(".detect:not(.native-test)").waitFor();
       const row = (id) => page.locator(".mname", { has: page.locator("code", { hasText: id }) });
       const scrolls = () => page.evaluate(() => [scrollY, ...[...document.querySelectorAll("*")].filter((e) => e.scrollTop).map((e) => e.scrollTop)].join());
       // a click that leaves the page, and the button, where they were

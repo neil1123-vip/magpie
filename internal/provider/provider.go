@@ -1803,10 +1803,14 @@ func listedWith(p Provider, was *Provider, picked bool) []string {
 	if len(p.Models) == 0 {
 		return nil
 	}
-	// the same picks, saved for something else: the list they were
-	// picked from stays (picked: made just now, from the list as it is,
-	// SavePicks)
-	same := was != nil && slices.Equal(normalModels(was.Models), normalModels(p.Models))
+	// A reorder is the same selection. SavePicks can still untick a new model.
+	same := false
+	if was != nil {
+		previous, current := normalModels(was.Models), normalModels(p.Models)
+		slices.Sort(previous)
+		slices.Sort(current)
+		same = slices.Equal(previous, current)
+	}
 	if same && !picked && was.PickedFrom != nil {
 		return was.PickedFrom
 	}
@@ -1825,7 +1829,9 @@ func listedWith(p Provider, was *Provider, picked bool) []string {
 		// no list read now says nothing of what the user saw
 		return was.PickedFrom
 	}
-	if was != nil && len(ids) > 0 && len(delistedWith(p, was)) > 0 {
+	// A reorder preserves exclusions from the old list while an explicit
+	// save also records what is available and left unpicked now.
+	if was != nil && len(ids) > 0 && (same || len(delistedWith(p, was)) > 0) {
 		for _, id := range was.PickedFrom {
 			if !slices.Contains(ids, id) {
 				ids = append(ids, id)

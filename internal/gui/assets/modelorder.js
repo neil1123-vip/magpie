@@ -95,25 +95,22 @@ function byMaker(models, kept, labelled) {
 // undated after in the order they came (an agent's list by provider)
 const newestFirst = (models) => models.sort(released);
 
-// modelOrder: models in the order drawn, and put(chip, model), which
-// appends a chip to chips under its maker's label. A Remote magpie's
-// routing groups (m.route, as its list said) go first, under Routing
-// groups, as its list has them: a group has no maker, and one named like
-// a model went under that model's maker (maohy915 on X)
-window.modelOrder = function (models, chips) {
+// modelOrder puts remote routing groups first and labels chips after picks move.
+window.modelOrder = function (models) {
   const key = (m) => (m.route ? "\0" : makerOf(m));
   const many = new Set(models.map(key)).size > 1;
   const list = [...models.filter((m) => m.route), ...byMaker(models.filter((m) => !m.route), false, many)];
-  let last;
   return {
     list,
-    put(c, m) {
-      // The compact badge marks large windows; every known window has a tip
-      if (m.context > 0) c.title = [c.title, t("holds {n} tokens", { n: m.context.toLocaleString(intlLang()) })].filter(Boolean).join("\n");
-      const k = key(m);
-      if (many && k !== last) chips.append(el("div", "mmaker", k === "\0" ? t(ROUTING_GROUPS) : k ? t(MAKERS[k]) : t("Other")));
-      last = k;
-      chips.append(c);
+    label(chips) {
+      if (!many) return;
+      const makers = new Map(models.map((m) => [m.id, key(m)]));
+      let last;
+      for (const chip of chips.querySelectorAll(".mchip")) {
+        const k = makers.get(chip.dataset.modelId) || "";
+        if (k !== last) chip.before(el("div", "mmaker", k === "\0" ? t(ROUTING_GROUPS) : k ? t(MAKERS[k]) : t("Other")));
+        last = k;
+      }
     },
   };
 };

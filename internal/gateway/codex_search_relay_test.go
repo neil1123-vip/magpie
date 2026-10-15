@@ -94,7 +94,8 @@ func TestCodexWebRunGoesToRelayThatSearches(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h := New().Handler()
+	s := New()
+	h := s.Handler()
 
 	// off: magpie's search, as before; the relay is asked nothing
 	save(false)
@@ -105,6 +106,9 @@ func TestCodexWebRunGoesToRelayThatSearches(t *testing.T) {
 
 	// on: the relay's own search, the request as it came, its answer as it is
 	save(true)
+	if err := provider.SetUpstreamName("relay/gpt-5.5", "vendor/gpt-5.5-search"); err != nil {
+		t.Fatal(err)
+	}
 	for _, path := range []string{"/v1/alpha/search", CodexPath + "/alpha/search"} {
 		relay.reset(200)
 		apis.asked = nil
@@ -120,8 +124,11 @@ func TestCodexWebRunGoesToRelayThatSearches(t *testing.T) {
 		}
 		q, hd := relay.bodies[0], relay.heads[0]
 		cmds, _ := q["commands"].(map[string]any)
-		if q["model"] != "gpt-5.5" || q["id"] != "search-session" || cmds["open"] == nil || cmds["search_query"] == nil || q["settings"] == nil || q["max_output_tokens"] != float64(2500) {
+		if q["model"] != "vendor/gpt-5.5-search" || q["id"] != "search-session" || cmds["open"] == nil || cmds["search_query"] == nil || q["settings"] == nil || q["max_output_tokens"] != float64(2500) {
 			t.Fatalf("%s: body %v", path, q)
+		}
+		if calls := s.Recent(); len(calls) == 0 || calls[0].Model != "gpt-5.5" || calls[0].Kind != "web_search" {
+			t.Fatalf("%s: recent calls %+v", path, calls)
 		}
 		if hd.Get("Authorization") != "Bearer relay-k" || hd.Get("x-openai-actor-authorization") != "" ||
 			hd.Get("x-codex-turn-metadata") != `{"turn_id":"t1"}` || hd.Get("originator") != "codex_exec" {
@@ -159,6 +166,9 @@ func TestCodexWebRunInGroupFollowsLeadingMember(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := provider.SetUpstreamName("relay/*", "vendor/*"); err != nil {
+		t.Fatal(err)
+	}
 	h := New().Handler()
 	group := func(members ...string) {
 		t.Helper()
@@ -172,7 +182,7 @@ func TestCodexWebRunInGroupFollowsLeadingMember(t *testing.T) {
 	if got.Output != "OpenAI news from the relay" || len(apis.asked) != 0 || len(other.reached()) != 0 {
 		t.Fatalf("relay first: %+v, apis %v, plain %v", got, apis.asked, other.reached())
 	}
-	if relay.bodies[0]["model"] != "gpt-5.5" {
+	if relay.bodies[0]["model"] != "vendor/gpt-5.5" {
 		t.Fatalf("relay asked for %v", relay.bodies[0]["model"])
 	}
 

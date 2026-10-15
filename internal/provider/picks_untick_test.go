@@ -28,7 +28,12 @@ func goPickedBeforeZenFree(t *testing.T) (own, zen []string) {
 		t.Fatalf("Go's own %v, Zen's free %v", own, zen)
 	}
 	goKey.Models, goKey.PickedFrom = own, own
-	if err := store(file{Providers: []Provider{goKey}}); err != nil {
+	f, err := read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Providers = []Provider{goKey}
+	if err := store(f); err != nil {
 		t.Fatal(err)
 	}
 	return own, zen
