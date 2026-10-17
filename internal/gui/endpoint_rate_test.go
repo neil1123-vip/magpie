@@ -35,7 +35,7 @@ func TestProviderSaveEndpointPriceRates(t *testing.T) {
 		t.Helper()
 		w := httptest.NewRecorder()
 		body := `{"id":"router","from":"router","name":"Router","key":"","chat":"http://127.0.0.1:1/v1","gemini":"http://127.0.0.1:1/v1beta","icon":"generic","models":[],"headers":{}` + extra + `}`
-		mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/provider/save", strings.NewReader(body)))
+		mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/provider/save", strings.NewReader(currentProviderForm(t, body))))
 		return w.Code
 	}
 	type listedJSON struct {

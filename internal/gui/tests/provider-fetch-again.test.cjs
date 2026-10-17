@@ -24,11 +24,12 @@ const relay = (id, name, models, on, when) => ({
   key: { set: true, masked: "sk-…aaa" }, keyList: [], balanceToken: { takes: false, set: false }, proxy: "",
 });
 
-function serve(lang, calls) {
+function serve(lang, calls, saves) {
   // group A's list until the fetch asked with group B's key answers
-  let grouped = relay("grouped", "Grouped Relay", ["a-chat", "a-code", "shared-1"], ["a-chat", "shared-1"], fetched);
+  let grouped = relay("grouped", "Grouped Relay", ["a-chat", "a-code", "auto-pick", "shared-1"], ["a-chat", "auto-pick", "shared-1"], fetched);
   const fresh = relay("fresh", "Fresh Relay", ["md-1", "md-2"], ["md-1"], "");
   const state = { agents: [], profiles: [], settings: { lang, theme: "light" } };
+  const providers = () => ({ providers: [grouped, fresh], presets: [], excluded: [], gateway: { running: true, window: true } });
   return async (route) => {
     const req = route.request(), url = new URL(req.url());
     const json = (data) => route.fulfill({ json: data });
@@ -36,17 +37,21 @@ function serve(lang, calls) {
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname === "/api/state") return json(state);
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
-    if (url.pathname === "/api/providers") return json({ providers: [grouped, fresh], presets: [], excluded: [], gateway: { running: true, window: true } });
+    if (url.pathname === "/api/providers") return json(providers());
     if (url.pathname === "/api/groups") return json({ groups: [] });
     if (url.pathname === "/api/provider/models") {
       const body = req.postDataJSON();
       calls.push(body);
-      // as Refetch: the pick group B doesn't list is dropped from the saved picks
+      // Refetch reports a-chat because it was saved. auto-pick was only inferred from the old list.
       if (body.key === "sk-group-b") {
         grouped = { ...relay("grouped", "Grouped Relay", ["b-chat", "b-vision", "shared-1"], ["shared-1"], new Date().toISOString()) };
         return json({ count: 3, dropped: ["a-chat"], provider: grouped });
       }
       return json({ count: 3, provider: grouped });
+    }
+    if (url.pathname === "/api/provider/save") {
+      saves.push(req.postDataJSON());
+      return json(providers());
     }
     if (url.pathname.startsWith("/api/")) return json({});
     const file = path.join(assets, url.pathname === "/" ? "index.html" : url.pathname);
@@ -74,13 +79,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         page.setDefaultNavigationTimeout(60000);
         const errors = [];
         page.on("pageerror", (e) => errors.push(e.message));
-        const calls = [];
-        await page.route("**/*", serve(lang, calls));
+        const calls = [], saves = [];
+        await page.route("**/*", serve(lang, calls, saves));
         await page.goto("http://magpie.test/?view=providers");
         const tr = (s) => page.evaluate(([l, s]) => (l === "en" ? s : I18N[l][s]), [lang, s]);
         const w = {
           fetch: await tr("Fetch models"), again: await tr("Fetch models again"),
-          hint: await tr("from models.dev · Fetch models asks the vendor"),
+          hint: await tr("from models.dev · Fetch models asks the vendor"), save: await tr("Save"),
         };
         for (const [k, v] of Object.entries(w)) assert.ok(v, `${k} has its ${lang}`);
 
@@ -120,11 +125,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const top = await view.evaluate((v) => v.scrollTop);
         const edTop = await editor.evaluate((e) => e.scrollTop);
         await again.click();
-        for (let i = 0; i < 60 && !(await chips()).includes("b-chat"); i++) await page.waitForTimeout(50);
+        await editor.locator('.mchips [data-model-id="auto-pick"]').waitFor({ state: "hidden" });
         assert.equal(calls.length, 1);
         assert.equal(calls[0].key, "sk-group-b", "asked with the key just typed");
         assert.equal(calls[0].typed, true);
-        assert.deepEqual(await chips(), ["b-chat", "b-vision", "my-own-model", "shared-1"], "group B's list, the id added by hand kept");
         assert.deepEqual(await picks(), ["my-own-model", "shared-1"], "the pick group B lacks is dropped, the others stay");
         // still there, named the same, and it asks again
         await again.waitFor();
@@ -137,6 +141,16 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // the button fits the row at this width, on screen in the footer
         const box = await again.boundingBox(), row = await foot().boundingBox();
         assert.ok(box && box.x >= row.x - 1 && box.x + box.width <= row.x + row.width + 1, "the button fits its row");
+        await editor.locator(".mchips .mchips-rest").click();
+        assert.deepEqual(await chips(), ["b-chat", "b-vision", "my-own-model", "shared-1"], "group B's list, the id added by hand kept");
+        await add.fill("a-chat");
+        await add.press("Enter");
+        await add.fill("auto-pick");
+        await editor.getByRole("button", { name: w.save, exact: true }).click();
+        await editor.waitFor({ state: "hidden" });
+        assert.equal(saves.length, 1);
+        assert.deepEqual(saves[0].models, ["shared-1", "my-own-model", "a-chat", "auto-pick"], "Save keeps retyped IDs, including the one still in the input");
+        assert.deepEqual(saves[0].inheritedModels, ["shared-1"], "retyped IDs no longer inherit their old picks");
         assert.deepEqual(errors, []);
       });
     }

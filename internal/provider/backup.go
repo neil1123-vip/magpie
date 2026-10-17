@@ -45,6 +45,7 @@ func Restore(ps []Provider) (added, replaced int, err error) {
 		}
 		if i < 0 {
 			p.KeepSelf = false
+			p.Sub2API = importedSub2APIBinding(p)
 			f.Providers = append(f.Providers, p)
 			added++
 			continue
@@ -146,6 +147,7 @@ func mirror(ps []Provider, gs []Group, settingsHere bool) error {
 			p.KeepSelf = false // kept on the other computer, of a magpie that isn't this one
 			// automatic switching is turned on here only by a word given here
 			p.AutoSwitch, p.AutoSwitchSet = false, false
+			p.Sub2API = importedSub2APIBinding(p)
 		}
 		out = append(out, p)
 	}

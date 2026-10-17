@@ -36,6 +36,9 @@ func TestProviderPicksJoinAgents(t *testing.T) {
 	h := Handler(nil, nil)
 	do := func(method, path, body string) []byte {
 		t.Helper()
+		if method == "POST" && path == "/api/provider/save" {
+			body = currentProviderForm(t, body)
+		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
 		if w.Code != http.StatusOK {

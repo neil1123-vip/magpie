@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/sub2api"
 )
 
 // balanceSource is where one provider's balance is asked and how the
@@ -211,7 +212,7 @@ var tokenQueries = []struct{ account, key, field string }{
 // header of the user's own still asks it as they set it.
 func keyQueryOf(p Provider) Provider {
 	p = keyNotToken(p)
-	if p.BalanceURL == "" || strings.TrimSpace(p.BalanceToken) != "" {
+	if p.BalanceURL == "" || strings.TrimSpace(p.BalanceToken) != "" || p.Sub2API != nil {
 		return p
 	}
 	for k, v := range p.Headers {
@@ -1769,6 +1770,17 @@ func balanceReadMain(ctx context.Context, p Provider, seen *balanceSeen) (amount
 	if !ok || p.Account != nil || p.Key == "" {
 		return "", nil, nil, nil, false, false, nil
 	}
+	if p.Sub2API != nil {
+		b, err := readSub2APIAccountBalance(ctx, p)
+		if err != nil {
+			return "", nil, nil, nil, false, true, err
+		}
+		parts, err := readBalanceParts(b, balancePathOf(p))
+		if err != nil {
+			return "", nil, nil, nil, false, true, err
+		}
+		return joinBalanceParts(parts), parts, nil, nil, true, true, nil
+	}
 	if src.token != "" && p.BalanceURL != "" {
 		switch balanceURLPath(p.BalanceURL) {
 		case newAPIKeyUsage:
@@ -2020,8 +2032,9 @@ func keyNotToken(p Provider) Provider {
 
 var keyBalanceCache struct {
 	sync.Mutex
-	at   time.Time
-	data []SubscriptionQuota
+	at    time.Time
+	data  []SubscriptionQuota
+	epoch uint64
 }
 
 // ForgetBalances has the next KeyBalances ask again, after a provider's
@@ -2029,6 +2042,7 @@ var keyBalanceCache struct {
 func ForgetBalances() {
 	keyBalanceCache.Lock()
 	keyBalanceCache.data = nil
+	keyBalanceCache.epoch++
 	keyBalanceCache.Unlock()
 	// nor is a key's allowance as last read, which may be another key's
 	forgetKeyAllowances()
@@ -2043,14 +2057,34 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 	c := &keyBalanceCache
 	_, again := refreshing(ctx) // one card read again (RefreshUsage)
 	c.Lock()
+	epoch := c.epoch
+	kept := slices.Clone(c.data)
+	var cached []SubscriptionQuota
 	// with allowances read only when asked, the cards stand as they were
 	// last read till the user asks (#1518)
 	if !again && c.data != nil && (time.Since(c.at) < time.Minute || heldRead(ctx)) {
-		defer c.Unlock()
-		return c.data
+		cached = kept
 	}
-	kept := c.data
 	c.Unlock()
+	if cached != nil {
+		var current bool
+		err := withSub2APIBalances(cached, func(session *sub2api.Manager) error {
+			for _, q := range cached {
+				if q.Sub2API != "" {
+					if err := q.sub2apiBalance.check(session, q); err != nil {
+						return err
+					}
+				}
+			}
+			c.Lock()
+			current = c.epoch == epoch
+			c.Unlock()
+			return nil
+		})
+		if err == nil && current {
+			return cached
+		}
+	}
 	ctx, seq := quotaReading(ctx)
 	type job struct {
 		p    Provider
@@ -2062,6 +2096,7 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 		account bool
 	}
 	var jobs []job
+	panelAccounts := map[string]bool{}
 	for _, p := range All() {
 		if p.Hidden || p.Off || p.Account != nil || p.Key == "" {
 			continue
@@ -2077,7 +2112,7 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 			}
 			continue
 		}
-		if !zen && hasKeyBalanceAuth(p) {
+		if p.Sub2API == nil && !zen && hasKeyBalanceAuth(p) {
 			// keys of more than one account, each asked with its own
 			// account's token, or the provider's (key_balance_auth.go)
 			for _, k := range keyBalanceAuthJobs(p, ok) {
@@ -2086,9 +2121,19 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 			continue
 		}
 		others := 0
-		if src.token != "" || zen {
+		if src.token != "" || p.Sub2API != nil || zen {
 			// the account's balance is the same whichever key asks
-			jobs = append(jobs, job{p, "", false, false})
+			if p.Sub2API != nil {
+				if !wantsCard(ctx, p.ID, "") {
+					continue
+				}
+				id := sub2apiBalanceID(p)
+				if panelAccounts[id] {
+					continue
+				}
+				panelAccounts[id] = true
+			}
+			jobs = append(jobs, job{p: p})
 			continue
 		}
 		for _, k := range p.Keys {
@@ -2147,6 +2192,16 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 				return
 			}
 			q := SubscriptionQuota{Provider: j.p.ID, Name: j.p.Name, Icon: j.p.Icon, User: j.user, Windows: []QuotaWindow{}}
+			if j.p.Sub2API != nil {
+				q.Sub2API = j.p.Sub2API.Session
+				var err error
+				q.sub2apiBalance, err = sub2apiBalanceStampOf(j.p)
+				if err != nil {
+					q.Error = err.Error()
+					out[i] = q
+					return
+				}
+			}
 			if clineKeyCard(j.p) {
 				// ClinePass's limits beside the credits (cline_usage.go)
 				if ws, amount, err := clineKeyUsage(ctx, j.p); err != nil {
@@ -2207,38 +2262,71 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 				}
 			}
 			// the vendor failing a while shows the balance last read
-			out[i] = keepReading(ctx, q, keyTag("balance", j.p.Key))
+			tag := keyTag("balance", j.p.Key)
+			if j.p.Sub2API != nil {
+				out[i] = q // panel authority is checked at the final local commit
+				return
+			}
+			out[i] = keepReading(ctx, q, tag)
 		}()
 	}
 	wg.Wait()
 	out = slices.DeleteFunc(out, func(q SubscriptionQuota) bool { return q.Provider == "" })
-	if ctx.Err() == nil {
-		// each balance kept, and drawn over time with its runs-out, on
-		// the cards themselves (an estimate is neither: noteBalanceHistory)
-		noteBalanceHistory(out, time.Now())
-		// each card's windows over time, as an account's are: a quota
-		// group's, ClinePass's limits, a sub2api key's (leon38998 on
-		// Discord: a ClinePass card had no Left over time)
-		noteQuotaHistory(out, time.Now())
-		// the history of the cards read now and of those kept, a partial
-		// read (one card's refresh) keeping the others
-		h := sharedBalanceHist(slices.Concat(kept, out))
+	err := withSub2APIBalances(slices.Concat(out, kept), func(session *sub2api.Manager) error {
 		c.Lock()
-		// the keys that read one account's balance, told apart afresh
-		// over every card (balance_shared.go)
-		c.data = shareBalances(cacheCards(c.data, out, seq, again), h)
-		if !again {
-			c.at, out = time.Now(), c.data
-		} else {
-			for i := range out {
-				for _, k := range c.data {
-					if k.Provider == out[i].Provider && strings.EqualFold(k.User, out[i].User) {
-						out[i].SharedBalance = k.SharedBalance
+		defer c.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		for i, q := range out {
+			if q.Sub2API == "" {
+				continue
+			}
+			err := q.sub2apiBalance.check(session, q)
+			if c.epoch != epoch {
+				err = ErrSub2APIConflict
+			}
+			if err != nil {
+				q = failedSub2APIBalance(q, err)
+			}
+			q.readSeq = seq
+			out[i] = keepSub2APIBalance(q)
+		}
+		// Each panel result stays guarded until all local effects are accepted.
+		// Attach trends to the cards themselves; noteBalanceHistory skips estimates.
+		noteBalanceHistory(out, time.Now())
+		h := sharedBalanceHist(slices.Concat(kept, out))
+		if c.epoch == epoch {
+			noteQuotaHistory(out, time.Now())
+			c.data = shareBalances(cacheCards(c.data, out, seq, again), h)
+			for i, q := range c.data {
+				if q.Sub2API != "" {
+					if err := q.sub2apiBalance.check(session, q); err != nil {
+						c.data[i] = keepSub2APIBalance(failedSub2APIBalance(q, err))
+					}
+				}
+			}
+			if !again {
+				c.at, out = time.Now(), c.data
+			} else {
+				for i := range out {
+					for _, k := range c.data {
+						if k.Provider == out[i].Provider && strings.EqualFold(k.User, out[i].User) {
+							out[i].SharedBalance = k.SharedBalance
+						}
 					}
 				}
 			}
 		}
-		c.Unlock()
+		return nil
+	})
+	if err != nil {
+		for i, q := range out {
+			if q.Sub2API != "" {
+				q.readSeq = seq
+				out[i] = keepSub2APIBalance(failedSub2APIBalance(q, err))
+			}
+		}
 	}
 	return out
 }

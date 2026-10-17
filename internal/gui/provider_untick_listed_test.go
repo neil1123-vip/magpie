@@ -116,7 +116,7 @@ func TestEditorUntickOfListedSinceStays(t *testing.T) {
 		body := `{"id":"go","from":"go","name":"OpenCode Go","preset":"opencode-go","key":"","chat":"","responses":"","anthropic":"","gemini":"","catalog":"opencode-go","models":` +
 			string(b) + `,"headers":{},"new":false,"noModels":false,"bestInFamily":false,"freeOnly":false,"unlisted":false}`
 		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/provider/save", strings.NewReader(body)))
+		mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/provider/save", strings.NewReader(currentProviderForm(t, body))))
 		if w.Code != 200 {
 			t.Fatalf("save: %d %s", w.Code, w.Body)
 		}

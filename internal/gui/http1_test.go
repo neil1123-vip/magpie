@@ -39,7 +39,7 @@ func TestProviderSaveRemoteHTTP1(t *testing.T) {
 		t.Helper()
 		w := httptest.NewRecorder()
 		body := `{"id":"remote","from":"remote","name":"Remote","preset":"remote-magpie","chat":"` + up.URL + `"` + extra + `}`
-		mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/provider/save", strings.NewReader(body)))
+		mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/provider/save", strings.NewReader(currentProviderForm(t, body))))
 		if w.Code != want {
 			t.Fatalf("save %s: %d %s, want %d", extra, w.Code, w.Body.String(), want)
 		}
@@ -70,7 +70,7 @@ func TestProviderSaveHTTP1(t *testing.T) {
 	post := func(body string) {
 		t.Helper()
 		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/provider/save", strings.NewReader(body)))
+		mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/provider/save", strings.NewReader(currentProviderForm(t, body))))
 		if w.Code != 200 {
 			t.Fatalf("%d %s", w.Code, w.Body.String())
 		}

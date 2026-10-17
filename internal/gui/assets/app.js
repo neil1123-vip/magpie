@@ -127,14 +127,51 @@ const readTags = new WeakMap();
 
 // heads, when given, is shown the answer's headers (loadQuotas' X-Magpie-Reading);
 // signal, when given, cancels the request (a read the reader moved on from)
+let providerFlight = null, providerWait = false, providerWrites = 0, providerReads = 0;
 async function api(path, body, heads, signal) {
-  // a web link is the browser's to open; an app's import link (cindy://)
-  // is the host's, where that app and its database are
+  if (body === undefined && /^providers(?:\?|$)/.test(path) && !/[?&]last=1(&|$)/.test(path)) {
+    if (heads || signal) {
+      const before = providerWrites;
+      try {
+        const next = await apiRequest(path, body, heads, signal);
+        if (before !== providerWrites) return api(path, body, heads, signal);
+        providerReads++;
+        return next;
+      } catch (error) {
+        if (signal?.aborted || before === providerWrites) throw error;
+        return api(path, body, heads, signal);
+      }
+    }
+    const follow = () => providerFlight && (path === "providers" || providerWait) ? providerFlight : api(path);
+    const pending = apiRequest(path, body, heads, signal).then(
+      (next) => { if (providerFlight !== pending) return follow(); providerReads++; return next; },
+      (error) => { if (providerFlight !== pending) return follow(); throw error; });
+    providerFlight = pending;
+    providerWait = path !== "providers";
+    try { return await pending; } finally { if (providerFlight === pending) providerFlight = null; }
+  }
+  const writing = body !== undefined && /^(providers?(?:\/|$)|sub2api\/|keys\/|login\/|signin\/|stepfun\/|importapps$)/.test(path);
+  const before = providerWrites, reads = providerReads;
+  let result, crossed;
+  try { result = await apiRequest(path, body, heads, signal); }
+  finally {
+    if (writing) { crossed = before !== providerWrites || reads !== providerReads; providerWrites++; providerFlight = null; }
+  }
+  const field = Array.isArray(result?.providers) ? ""
+    : ["state", "providers"].find((key) => Array.isArray(result?.[key]?.providers));
+  if (body !== undefined && field !== undefined) {
+    if (!writing) { crossed = before !== providerWrites || reads !== providerReads; providerWrites++; providerFlight = null; }
+    if (crossed) {
+      const current = await api("providers");
+      return field ? { ...result, [field]: current } : { ...result, ...current };
+    }
+  }
+  return result;
+}
+async function apiRequest(path, body, heads, signal) {
+  // App import links are opened by the host where the app is installed.
   if (web && path === "open" && /^https?:/i.test(body.url)) { window.open(body.url, "_blank", "noopener"); return null; }
-  // a segment may be an agent id, and omp's named profiles are omp#<name>:
-  // left raw, the browser reads #work as the fragment and the request
-  // reaches the default omp row (#1187). Only # is encoded: ? = & stay a
-  // query string, which encodeURIComponent would turn into a 404.
+  // Encode omp#<name>'s # as path text while keeping query delimiters (#1187).
   path = path.replace(/#/g, "%23");
   const same = body === undefined && readsSame(path);
   const had = same ? sameReads.get(path) : undefined;
@@ -161,6 +198,7 @@ async function api(path, body, heads, signal) {
   if (data?.optionLists) for (const a of data.agents) for (const f of a.fields) if (f.list) f.options = data.optionLists[f.list - 1].map((o) => (o = data.options[o]).fastFor == "*" ? { ...o, fastFor: a.id } : o);
   if (!res.ok) {
     const err = new Error(data?.error || `${res.status} ${res.statusText}`);
+    err.status = res.status;
     if (data?.code === "runtime_unavailable") {
       err.code = data.code;
       if (data.offline === "stage" || data.offline === "disconnect") err.offline = data.offline;
@@ -6385,6 +6423,7 @@ function renderProviders(quiet) {
         try { await loadProviders(); } catch (e) { statusErr(e); return; }
         if (!providers.providers.some((x) => x.id === p.id)) return;
       }
+      await window.Sub2API?.cancelEditor();
       reEdit(open ? null : p.id);
     }; // the preset sheet stays as it is under the dialog
     list.append(row);
@@ -7772,6 +7811,7 @@ function reEdit(x) { editing = x; draft = null; renderProviders(); }
 const leaveDraft = async () => !providerDirty() || await confirmDiscard();
 async function cancelEdit(keep) {
   if ((providerDirty() || ((importing || importingApps) && modalFormDirty())) && !(await confirmDiscard())) return false;
+  await window.Sub2API?.cancelEditor();
   if (keep !== true) dropSigningIn(editing);
   editing = null; draft = null; acctModels = null; importing = null; importingApps = null; renderProviders();
   return true;
@@ -7961,9 +8001,10 @@ function billingField() {
 }
 // a provider's hours at its own rate (#2463), drawn by ratewindows.js
 function rateWindowsField() {
-  const box = el("div", "stack rate-windows"), d = draft;
-  import("./ratewindows.js").then(() => rateWindowsPaint(box, d), statusErr);
-  return field(t("Rate windows"), box);
+  const box = el("div", "stack rate-windows"), d = draft, fields = field(t("Rate windows"), box);
+  if (self.rateWindowsPaint) rateWindowsPaint(box, d);
+  else import("./ratewindows.js").then(() => rateWindowsPaint(box, d), statusErr);
+  return fields;
 }
 // pluginOptionsField: a plugin's declared switches (auth.options, #2038),
 // confirmed first where it asks, kept as draft.pluginOptions[key]. Those
@@ -8015,10 +8056,10 @@ function pluginFilterNote(sub) {
     .map((o) => t("Only some models are listed: the plugin option “{option}” is on.", { option: optionWords(o, "label") })).join(" ");
 }
 // savePluginOptions saves the draft's changed plugin options, by its own id.
-async function savePluginOptions(sub) {
+async function savePluginOptions(sub, options) {
   const pid = sub?.plugin?.pid;
   if (!pid) return;
-  for (const [key, on] of Object.entries(draft.pluginOptions || {})) {
+  for (const [key, on] of Object.entries(options || {})) {
     prefs = await writingPrefs(api("settings/plugin-option", { provider: pid, key, on }));
   }
 }
@@ -8115,22 +8156,10 @@ document.addEventListener("click", (e) => {
     if (closing) d.open = false;
   }, () => {});
 }, true); // before the editor, which keeps its clicks to itself
-// groupAdvanced: the editor's Advanced rows under small headings
+// The editor's Advanced rows under small headings
 // (advgroups.js, fetched as Providers first draws, so an editor opens with
 // them in place), and its Sessions at once (provlimits.js) with them
 const advMod = () => (advMod.p ||= Promise.all([import("./advgroups.js"), import("./provlimits.js"), agentModelPick()].map((m) => m.catch(() => {}))).finally(() => advMod.done = true));
-const groupAdvanced = (b) => self.advGroups?.(b);
-// advancedSet says whether a setting under the editor's Advanced is set,
-// which opens it: none hides behind a fold
-function advancedSet(d, p) {
-  return (d.headers || []).some(([k]) => (k || "").trim()) || !!(d.extraBody || "").trim() || !!(d.replyHeaders || d.passHeaders || "").trim() ||
-    !!d.proxyMode || Object.values(d.accountProxies || {}).some((x) => x?.mode) || Object.values({ ...d.keyPriceRates, ...(d.endpointPriceRates || p?.endpointPriceRates) }).some((v) => String(v).trim()) ||
-    [d.concurrency, d.maxAccounts, d.queueLimit, d.queueWait, d.firstToken, d.maxRPM, d.maxSessions, d.priceRate, d.topUpRate ?? p?.topUpRate, d.contexts, d.outputs, d.compacts].some((v) => String(v ?? "").trim()) ||
-    !!d.rateWindows?.length ||
-    !!(d.searches || d.authHeader || d.passUserAgent === false || d.unredacted || d.countFree || d.billing || d.pinUpstream || d.nativeCompaction || d.balanceToken || d.limitRestOff || d.noBalanceProbe || d.http1 || d.socket || d.imageFilesOff || d.flex || d.passErrors || p?.streamOff || d.clientCert || d.serverCA || d.serverPin || d.resolve) ||
-    !!d.fallback?.length || !!(p?.balanceToken?.set || p?.connectAgents || p?.maxImages) ||
-    !!(p?.accessKey && (p.accessKey.id || p.accessKey.secretSet));
-}
 function priceRateError(ed) {
   shown(ed.querySelector("input.price-rate"))?.focus(NO_SCROLL);
   return editorError(t("Price rate: a number from 0 to 1000, at most three decimals"), "warn");
@@ -8180,7 +8209,7 @@ function proxyDraft(p) {
     accountProxies[u] = x === "direct" ? { mode: "direct", url: "" } : x.startsWith("@") ? { mode: "saved", url: "", ref: x } : { mode: "custom", url: x };
   }
   const ref = v.startsWith("@");
-  return { proxyMode: !v ? "" : v === "direct" ? "direct" : ref ? "saved" : "custom", proxyURL: v && v !== "direct" && !ref ? v : "", proxyRef: ref ? v : "", accountProxies };
+  return { proxyMode: !v ? "" : v === "direct" ? "direct" : ref ? "saved" : "custom", proxyURL: v && v !== "direct" && !ref ? v : "", proxyRef: ref ? v : "", accountProxies, proxyBase: { ...p?.accountProxies } };
 }
 // asTyped: the editor's form as it stands, for Refresh and the Tests to
 // ask with before a Save — a key just pasted over the saved one is the one
@@ -8341,14 +8370,22 @@ function accountProxiesOfDraft() {
       out[u] = v;
     }
   }
-  return { map: out };
+  const base = draft.proxyBase || {};
+  return { map: out, changed: Object.keys({ ...out, ...base }).some((k) => out[k] !== base[k]) };
 }
 
 // a key's own price rate (@tnt12231 on X), in keyrates.js, and any other
 // part keyrates.js draws for a provider with two or more keys (f)
 // (on: two keys or more, unless said); a relay's top-up rate
 // (@YIXIE233 on X) is drawn there too
-const keyRateField = (p, f = "keyPriceRateField", on = p?.keyList?.length > 1, at = el("span")) => on ? (import("./keyrates.js").then(() => at.isConnected && at.replaceWith(...window[f](p)), () => {}), [at]) : [];
+function keyRateField(p, f = "keyPriceRateField", on = p?.keyList?.length > 1) {
+  if (!on) return [];
+  // On a redraw, give the editor its full height before restoring scroll.
+  if (window[f]) return window[f](p);
+  const at = el("span");
+  import("./keyrates.js").then(() => at.isConnected && at.replaceWith(...window[f](p)), () => {});
+  return [at];
+}
 
 // headers as ordered [name, value, json?] rows that survive a redraw; headersOf folds them back
 function headerRows(obj) {
@@ -9364,9 +9401,9 @@ function thumbRefit(box) {
   thumbPut(th, to);
   if (control) thumbs.set(control, { th, pick, to });
 }
-const thumbFit = new ResizeObserver((es) => {
+const thumbFit = new ResizeObserver((es) => requestAnimationFrame(() => {
   for (const { target: box } of es) box.isConnected ? thumbRefit(box) : thumbFit.unobserve(box);
-});
+}));
 addEventListener("resize", () => document.querySelectorAll(".segs").forEach(thumbRefit));
 function slide(box, key) { slides([[box, key]]); }
 // every read, then every write
@@ -9464,7 +9501,8 @@ function baseAPIOf(p) {
 
 // draftOf is a saved provider as its editor's form holds it.
 function draftOf(p) {
-  return { id: p.id, name: p.name, preset: p.preset, chat: p.chat, responses: p.responses, anthropic: p.anthropic, gemini: p.gemini || "", catalog: p.catalog, decide: p.decide || "", key: "", api: baseAPIOf(p), chosen: pickedOf(p), none: !!p.noModels, best: !!p.bestInFamily, free: !!p.freeOnly, extra: [], headers: headerRows(p.headers), extraBody: extraBodyText(p.extraBody), replyHeaders: (p.replyHeaders || []).join(", "), passHeaders: (p.passHeaders || []).join(", "), icon: p.icon || "", iconFrom: p.iconFrom || "", fallback: [...(p.fallback || [])], unlisted: !!p.unlisted, hiddenDrawers: [...(p.hiddenDrawers || [])], hiddenVideomakers: [...(p.hiddenVideomakers || [])], searches: !!p.searches, unredacted: !!p.unredacted, countFree: !!p.countFree, billing: p.billing || "", insecureTLS: !!p.insecureTLS, http1: !!p.http1, clientCert: p.clientCert || "", clientKey: p.clientKey || "", serverCA: p.serverCA || "", serverPin: p.serverPin || "", resolve: p.resolve, addresses: [...(p.addresses || [])], socket: p.socket || "", limitRestOff: !!p.limitRestOff, noBalanceProbe: !!p.noBalanceProbe, upstreamProviders: !!p.upstreamProviders, passErrors: !!p.passErrors, imageFilesOff: !!p.imageFilesOff, flex: !!p.flex, nativeCompaction: !!p.nativeCompaction, passUserAgent: p.passUserAgent !== false, pinUpstream: !!p.pinUpstream, authHeader: p.authHeader || "", balanceURL: p.balanceURL || "", balancePath: p.balancePath || "", balanceMethod: p.balanceMethod || "", modelsURL: p.modelsURL || "", listOff: !!p.listOff, contexts: contextsText(p.contexts), outputs: contextsText(p.outputs), compacts: contextsText(p.compacts), keysUrl: p.keysUrl || "", ...proxyDraft(p), ...concurrencyDraft(p), rateWindows: (p.rateWindows || []).map((w) => ({ ...w })) };
+  const chosen = pickedOf(p);
+  return { id: p.id, name: p.name, preset: p.preset, saveRevision: p.saveRevision || "", chat: p.chat, responses: p.responses, anthropic: p.anthropic, gemini: p.gemini || "", catalog: p.catalog, decide: p.decide || "", key: "", api: baseAPIOf(p), chosen, inheritedModels: [...chosen], none: !!p.noModels, best: !!p.bestInFamily, free: !!p.freeOnly, extra: [], headers: headerRows(p.headers), extraBody: extraBodyText(p.extraBody), replyHeaders: (p.replyHeaders || []).join(", "), passHeaders: (p.passHeaders || []).join(", "), icon: p.icon || "", iconFrom: p.iconFrom || "", fallback: [...(p.fallback || [])], unlisted: !!p.unlisted, hiddenDrawers: [...(p.hiddenDrawers || [])], hiddenVideomakers: [...(p.hiddenVideomakers || [])], searches: !!p.searches, unredacted: !!p.unredacted, countFree: !!p.countFree, billing: p.billing || "", insecureTLS: !!p.insecureTLS, http1: !!p.http1, clientCert: p.clientCert || "", clientKey: p.clientKey || "", serverCA: p.serverCA || "", serverPin: p.serverPin || "", resolve: p.resolve, addresses: [...(p.addresses || [])], socket: p.socket || "", limitRestOff: !!p.limitRestOff, noBalanceProbe: !!p.noBalanceProbe, upstreamProviders: !!p.upstreamProviders, passErrors: !!p.passErrors, imageFilesOff: !!p.imageFilesOff, flex: !!p.flex, nativeCompaction: !!p.nativeCompaction, passUserAgent: p.passUserAgent !== false, pinUpstream: !!p.pinUpstream, authHeader: p.authHeader || "", balanceURL: p.balanceURL || "", balancePath: p.balancePath || "", balanceMethod: p.balanceMethod || "", modelsURL: p.modelsURL || "", listOff: !!p.listOff, contexts: contextsText(p.contexts), outputs: contextsText(p.outputs), compacts: contextsText(p.compacts), keysUrl: p.keysUrl || "", ...proxyDraft(p), ...concurrencyDraft(p), rateWindows: (p.rateWindows || []).map((w) => ({ ...w })) };
 }
 
 // duplicateProvider opens the Add form on a copy of p, its key p's unless another is pasted (#268).
@@ -9472,7 +9510,7 @@ function duplicateProvider(p) {
   const name = t("{name} copy", { name: p.name });
   editing = p.preset && providers.presets.some((x) => x.id === p.preset) ? { preset: p.preset } : { custom: true };
   const d = draftOf(p);
-  draft = { ...d, id: slug(name), name, chosen: [], extra: d.chosen, copyOf: p.id };
+  draft = { ...d, id: slug(name), name, saveRevision: "", chosen: [], extra: d.chosen, copyOf: p.id };
   if (p.zhipuTeam) draft.zhipuTeam = { org: p.zhipuTeam.org || "", project: p.zhipuTeam.project || "" };
   if (p.vertex) draft.vertex = { project: p.vertex.project || "", location: p.vertex.location || "", credentials: p.vertex.credentials || "", impersonate: p.vertex.impersonate || "", baseUrl: p.vertex.baseUrl || "" };
   renderProviders();
@@ -9731,7 +9769,7 @@ function drawEditor(p, presetID) {
   };
 
   const of = editing;
-  const [adv, advIn] = advFold({ cls: "advanced", editor: true, open: advanced && advanced.of === editing ? advanced.open : advancedSet(draft, p) || (custom && !!(draft.balanceURL || "").trim()), keep: (open) => { advanced = { of, open }; } });
+  const [adv, advIn] = advFold({ cls: "advanced", editor: true, open: advanced && advanced.of === editing ? advanced.open : self.advancedSet?.(draft, p) || (custom && !!(draft.balanceURL || "").trim()), keep: (open) => { advanced = { of, open }; } });
   // a plugin's panels for this provider (magpie.panels' provider), told
   // which: rows of the form, before Advanced
   const panels = p && magpie.slot?.("provider", { provider: { id: p.id, name: p.name || p.id } }) || "";
@@ -9814,7 +9852,7 @@ function drawEditor(p, presetID) {
     const urls = [p.chat, p.responses, p.anthropic].filter(Boolean);
     if (urls.length && !urls.some((u) => u.startsWith("plugin://"))) ed.append(...field(t("Endpoints"), renderEndpoints(p, p)));
     ed.append(panels, adv);
-    groupAdvanced(advIn);
+    self.advGroups?.(advIn);
     const bar = el("div", "bar");
     // removing only hides it from magpie; the agent stays signed in
     const del = el("button", "text danger", t("Remove"));
@@ -9824,6 +9862,7 @@ function drawEditor(p, presetID) {
     const cancel = el("button", "text ed-cancel", t("Cancel"));
     cancel.onclick = cancelEdit;
     const saveBtn = el("button", "text primary", t("Save"));
+    saveBtn.disabled = !!draft.saveRevisionConflict;
     saveBtn.onclick = () => {
       if (pickingNone()) return editorError(t("Pick a model first."), "warn");
       const cx = parseContexts(draft.contexts || "");
@@ -9855,10 +9894,14 @@ function drawEditor(p, presetID) {
       if (priceTypedError(ed)) return;
       const picked = accountModelsDraft(p);
       if (picked === false) return pickError();
-      const body = { id: p.id, models: chosenIds(), noModels: noneChosen(), bestInFamily: bestChosen(), freeOnly: freeChosen(), unlisted: draft.unlisted, hiddenDrawers: draft.hiddenDrawers, hiddenVideomakers: draft.hiddenVideomakers, fallback: draft.fallback, contexts: cx.map, outputs: ox.map, compacts: cpx.map, maxImages, proxy, accountProxies: own.map, maxConcurrency, maxAccounts, ...queue, priceRate, rateWindows, modelPrefs: modelPrefsOfDraft(), pinUpstream: !!draft.pinUpstream, unredacted: !!draft.unredacted, countFree: !!draft.countFree, billing: draft.billing || "", ...(p.carriesCompaction ? { nativeCompaction: !!draft.nativeCompaction } : {}), ...routingOfDraft(p) };
+      const body = { id: p.id, saveRevision: draft.saveRevision, models: chosenIds(), inheritedModels: inheritedModelsOfDraft(), noModels: noneChosen(), bestInFamily: bestChosen(), freeOnly: freeChosen(), unlisted: draft.unlisted, hiddenDrawers: draft.hiddenDrawers, hiddenVideomakers: draft.hiddenVideomakers, fallback: draft.fallback, contexts: cx.map, outputs: ox.map, compacts: cpx.map, maxImages, proxy, ...(own.changed ? { accountProxies: own.map } : {}), maxConcurrency, maxAccounts, ...queue, priceRate, rateWindows, modelPrefs: modelPrefsOfDraft(), pinUpstream: !!draft.pinUpstream, unredacted: !!draft.unredacted, countFree: !!draft.countFree, billing: draft.billing || "", ...(p.carriesCompaction ? { nativeCompaction: !!draft.nativeCompaction } : {}), ...routingOfDraft(p) };
       if (restOff) body.limitRestOff = !!draft.limitRestOff;
+      const sub = subOf(a.agent), options = { ...draft.pluginOptions };
+      const source = draft, { gatewayKeys, agentAccounts } = source;
       saving(saveBtn, t("Saving…"));
-      saveAccountModelsDraft(picked).then(() => savePluginOptions(subOf(a.agent))).then(() => self.saveGatewayKeys?.(p)).then(() => self.saveAgentAccounts?.(p)).then(() => providerAction("save", body, t("{name} saved", { name: p.name })), (e) => { doneSaving(saveBtn); editorError(e.message || String(e)); }); };
+      providerAction("save", body, t("{name} saved", { name: p.name }), "provider/",
+        () => saveAccountModelsDraft(picked).then(() => savePluginOptions(sub, options)).then(() => self.saveGatewayKeys?.(p, source, gatewayKeys)).then(() => self.saveAgentAccounts?.(p, source, agentAccounts)));
+    };
     bar.append(cancel, saveBtn);
     ed.append(bar);
     return ed;
@@ -10080,24 +10123,7 @@ function drawEditor(p, presetID) {
 
   if (p?.cline || (isNew && pr?.id === "clinepass")) advIn.append(...upstreamField());
 
-  // a relay that searches the web as its vendor does gets a client's search as sent (#359)
-  const testDraft = () => {
-    const proxy = proxyOfDraft();
-    if (proxy === null) throw new Error(t("Proxy: type its address, like http://127.0.0.1:7890"));
-    const own = accountProxiesOfDraft();
-    if (own.missing) {
-      const line = ed.querySelector(`.acct-proxy[data-key="${own.missing}"]`);
-      throw new Error(t("Proxy of {user}: type its address, like http://127.0.0.1:7890", { user: line?.querySelector(".who")?.textContent || own.missing }));
-    }
-    const body = { ...asTyped(), id: p?.id, picked: (p ? chosenIds() : draft.extra || []).slice(0, DETECT_MAX), authHeader: draft.authHeader || "", proxy, accountProxies: own.map };
-    if (!p && pr) {
-      for (const k of ["chat", "responses", "anthropic", "gemini"]) {
-        if (draft[k] === undefined && !body[k]) body[k] = (pr[k] || "").trim();
-      }
-    }
-    if (!p && draft.copyOf) Object.assign(body, { new: true, copyOf: draft.copyOf });
-    return body;
-  };
+  const testDraft = { provider: p, preset: pr, host: ed };
   if (custom) {
     const [stk, scb] = tick(t("Searches the web by itself"), !!draft.searches);
     scb.onchange = () => { draft.searches = scb.checked; };
@@ -10186,40 +10212,9 @@ function drawEditor(p, presetID) {
     import("./vendorrows.js").then(() => vendorRows(at, d, p), statusErr);
   }
 
-  let balFix = null, balSlot = null;
-  if (custom) {
-    balSlot = el("div", "bal-slot");
-    balSlot.style.display = "contents";
-    advIn.append(balSlot);
-  }
-  if (p?.balanceToken?.takes || custom) {
-    const saved = !!p?.balanceToken?.set;
-    const tok = input(draft.balanceToken || "", saved && !draft.clearBalanceToken ? t("saved · paste a new one to replace it") : t("optional · the account's system access token"), "password");
-    tok.oninput = () => { draft.balanceToken = tok.value.trim(); };
-    tok.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Escape") cancelEdit(); };
-    const pair = el("div", "pair");
-    pair.append(tok);
-    if (saved && !draft.clearBalanceToken) {
-      const side = el("div", "side");
-      const drop = el("button", "text", t("Remove"));
-      drop.onclick = () => { draft.clearBalanceToken = true; draft.balanceToken = ""; tok.value = ""; tok.placeholder = t("optional · the account's system access token"); drop.remove(); balFix?.refresh(); };
-      side.append(drop);
-      pair.append(side);
-    }
-    const tokHelp = custom
-      ? t("Leave it empty to read the key's own balance: most relays tell it at the Balance URL above (a sub2api relay's …/v1/usage, a new-api relay's …/api/usage/token). Only for the whole account's balance: a new-api relay's System Access Token, or a sub2api panel's login token (a JWT, sent as a Bearer); it is used for nothing else.")
-      : p.balanceURL
-      ? t("What the Balance URL is asked with in place of the key, when it wants the account's own token: a new-api relay's System Access Token, or a sub2api panel's login token (a JWT, sent as a Bearer); it is used for nothing else.")
-      : t("A key tells only what is left on itself. For the whole account's balance on the Usage page, paste {p}'s management key here (Developer → Management Key); it is used for nothing else.", { p: pr?.name || p.name });
-    const [label, wrap] = field(t("Account balance"), pair, tokHelp);
-    if (custom) {
-      balFix = balanceFix(p);
-      wrap.append(balFix);
-      // whatever is typed may make it or unmake it, but the User ID keeps its place
-      ed.addEventListener("input", (e) => { if (!e.target.closest?.(".bal-uid")) balFix.refresh(); });
-    }
-    advIn.append(label, wrap);
-  }
+  const balance = p?.balanceToken?.takes || custom ? el("span") : null;
+  if (balance) advIn.append(balance);
+  if (balance || p?.sub2api) window.Sub2API?.mountEditor(ed, p, balance, custom, pr?.name || p?.name);
 
   // a Step Plan's windows are told to its key where StepFun's API tells
   // them (keyReads), with nothing to sign in to but a sign-in kept from
@@ -10427,7 +10422,7 @@ function drawEditor(p, presetID) {
     ed.append(...row);
   }
   ed.append(panels, adv);
-  groupAdvanced(advIn);
+  self.advGroups?.(advIn);
 
   if (custom) {
     const [more, inner] = advFold({ editor: true, label: t("More endpoints") });
@@ -10461,30 +10456,7 @@ function drawEditor(p, presetID) {
     const cat = input(draft.catalog, t("models.dev ids, e.g. openai, deepseek"));
     cat.oninput = () => { draft.catalog = cat.value; };
     inner.append(...field(t("Catalog"), cat, t("Display names, reasoning levels and list prices for the models; for a gateway that serves several vendors, list them all, first match wins")));
-    const bal = input(draft.balanceURL, "https://…/api/usage/token", "url");
-    bal.classList.add("bal-url");
-    bal.oninput = () => { draft.balanceURL = bal.value; balPath.placeholder = balanceFieldOf(bal.value); };
-    const method = segs([["", "GET"], ["POST", "POST"]], draft.balanceMethod === "POST" ? "POST" : "", (v) => { draft.balanceMethod = v; });
-    method.classList.add("bal-method");
-    method.setAttribute("role", "group");
-    method.setAttribute("aria-label", t("Balance request method"));
-    method.title = t("How the Balance URL is asked: GET, or POST with no body for a vendor that answers only a POST");
-    const balAsk = el("div", "pair bal-ask");
-    balAsk.append(method, bal);
-    if (p && !draft.balanceURL) import("./balfound.js").then(() => balFound(balAsk, p, draft, bal, () => balPath), () => {});
-    balSlot.append(...field(t("Balance URL"), balAsk, t("Where the vendor tells what is left on the key, asked with it like a chat request; {key} in it or in a header is each key's own, for a vendor that takes the key in the URL (…?key={key}); shown on the Usage page")));
-    const balPath = input(draft.balancePath, balanceFieldOf(draft.balanceURL));
-    balPath.classList.add("bal-path");
-    balPath.oninput = () => { draft.balancePath = balPath.value; };
-    // its Check balance comes with the Quota groups, from quotagroups.js
-    const balPair = el("div", "pair");
-    balPair.append(balPath);
-    balSlot.append(...field(t("Balance field"), balPair, t("Where the amount is in the reply, e.g. data.balance; it can be a sum with + - * / and brackets, e.g. data.total / 500000 or (1 - credits.used / 70) %; \"$\" in front adds the sign, \"%\" after it shows a percent, with a bar; several, each with a label, go apart by \";\", e.g. 5h: a.used / a.cap %; $credits.left; a list's items are a.*.used, or a[status=active].used for those that match, put in sum(), max(), min() or count(); a path with \"@\" after it is a time (Unix seconds or milliseconds, or a date), shown as its date, e.g. Reset: quota.resetsAt@; an amount the reply hasn't shows \"—\" and the others still show")));
-    // Quota groups, from quotagroups.js
-    const qg = el("i");
-    qg.hidden = 1;
-    balSlot.append(qg);
-    import("./quotagroups.js").then(() => { if (qg.isConnected && draft) { if (p) balanceCheck(p, balPair); qg.replaceWith(...quotaGroupFields(p)); } }, () => {});
+    more.append(inner);
     ed.append(more);
   }
 
@@ -10511,13 +10483,18 @@ function drawEditor(p, presetID) {
   const cancel = el("button", "text ed-cancel", t("Cancel"));
   cancel.onclick = cancelEdit;
   const saveBtn = el("button", "text primary", t(isNew ? "Add" : "Save"));
+  saveBtn.disabled = !!draft.saveRevisionConflict;
   const save = () => {
     if (p && pickingNone()) return editorError(t("Pick a model first."), "warn");
     // a typed icon address first; one that fails stays (hoobnn)
+    const own = draft;
     const waiting = custom && ed.iconFlush?.();
-    if (waiting) return waiting.then((ok) => ok && save());
+    if (waiting) return waiting.then((ok) => ok && draft === own && save());
     // new: an Add never replaces a provider that has the id already
+    if (draft.saveRevisionConflict) return editorError(t("The provider changed; reopen it before saving."), "err");
     const body = { id: p ? slug(draft.id) || p.id : draft.id, from: p?.id, name: draft.name, preset: draft.preset, key: draft.key || "", chat: draft.chat, responses: draft.responses, anthropic: draft.anthropic, gemini: (draft.gemini || "").trim(), catalog: draft.catalog, models: p ? chosenIds() : draft.extra, headers: headersOf(draft.headers), new: isNew };
+    if (p && draft.saveRevision) body.saveRevision = draft.saveRevision;
+    if (p) body.inheritedModels = inheritedModelsOfDraft();
     if (isNew && draft.copyOf) body.copyOf = draft.copyOf;
     const xb = extraBodyOf(draft.extraBody);
     if (xb.error) { shown(ed.querySelector(".extra-body textarea"))?.focus(NO_SCROLL); return editorError(t("Extra body: {why}", { why: xb.error }), "warn"); }
@@ -10583,7 +10560,7 @@ function drawEditor(p, presetID) {
         shown(line?.querySelector(".proxy-url"))?.focus(NO_SCROLL);
         return editorError(t("Proxy of {user}: type its address, like http://127.0.0.1:7890", { user: line?.querySelector(".who")?.textContent || own.missing }), "warn");
       }
-      body.accountProxies = own.map;
+      if (own.changed) body.accountProxies = own.map;
     }
     body.maxConcurrency = concurrencyOfDraft();
     if (body.maxConcurrency === undefined) return concurrencyError(ed);
@@ -10633,7 +10610,9 @@ function drawEditor(p, presetID) {
     if (picked === false) return pickError();
     saving(saveBtn, t(isNew ? "Adding…" : "Saving…"));
     const okMsg = t(isNew ? "{name} added" : "{name} saved", { name: draft.name || draft.id });
-    saveAccountModelsDraft(picked).then(() => self.saveGatewayKeys?.(p)).then(() => self.saveAgentAccounts?.(p)).then(() => providerAction("save", body, okMsg), (e) => { doneSaving(saveBtn); editorError(e.message || String(e)); });
+    const { gatewayKeys, agentAccounts } = own;
+    providerAction("save", body, okMsg, "provider/",
+      () => saveAccountModelsDraft(picked).then(() => self.saveGatewayKeys?.(p, own, gatewayKeys)).then(() => self.saveAgentAccounts?.(p, own, agentAccounts)));
   };
   saveBtn.onclick = save;
   bar.append(cancel, saveBtn);
@@ -10715,8 +10694,10 @@ function outputField(p, at = el("span")) {
   const ox = input(draft.outputs || "", t("e.g. 32k · or gpt-6=128k, comma separated"));
   ox.classList.add("outputs");
   at.hidden = 1;
-  import("./maximages.js").then(() => at.isConnected && at.replaceWith(...maxImagesField(p)), () => {});
-  return [...field(t("Max output"), sizePicks(ox, "outputs", [8e3, 16e3, 32e3, 64e3, 128e3], null, limitsSaid), t("The most a reply may hold, told to the agents as their max tokens and sent as max_tokens on Anthropic's API when the agent names none; empty leaves it to the vendor and models.dev")), at];
+  const images = window.maxImagesField?.(p);
+  // Redraws keep the loaded field's height while restoring the editor's scroll.
+  if (!images) import("./maximages.js").then(() => at.isConnected && at.replaceWith(...maxImagesField(p)), () => {});
+  return [...field(t("Max output"), sizePicks(ox, "outputs", [8e3, 16e3, 32e3, 64e3, 128e3], null, limitsSaid), t("The most a reply may hold, told to the agents as their max tokens and sent as max_tokens on Anthropic's API when the agent names none; empty leaves it to the vendor and models.dev")), ...(images || [at])];
 }
 
 // nativeCompactionField: Codex's own compaction on the provider (#1099),
@@ -10737,54 +10718,10 @@ function nativeCompactionField(show, probe) {
 }
 
 function nativeTestField(control, kind, form) {
-  const words = kind === "search" ? {
-    check: "Check search",
-    title: "Test Codex web.run (/alpha/search) and Anthropic Messages search with the current form. Uses the provider's quota. Nothing is saved.",
-    ok: "Native search confirmed",
-    failed: "Search request failed",
-    unknown: "Not confirmed: no native search result returned",
-    note: "Only the tested model and key are checked. Tick the option yourself to use native search.",
-  } : {
-    check: "Check compaction",
-    title: "Send a native compaction request with the form as typed. Uses the provider's quota; nothing is saved.",
-    ok: "Native compaction confirmed",
-    failed: "Compaction request failed",
-    unknown: "Not confirmed: no encrypted compaction returned",
-    note: "Only the tested model and key are checked. Tick the option yourself to use native compaction.",
-  };
   const wrap = el("div", "detect native-test " + kind + "-test");
-  const controls = el("div", "detect-row");
-  const test = el("button", "text action", t(words.check));
-  test.type = "button";
-  test.title = t(words.title);
-  controls.append(control, test);
-  const out = el("div", "native-test-out");
-  out.hidden = true;
-  out.setAttribute("role", "status");
-  out.setAttribute("aria-live", "polite");
-  wrap.append(controls, out);
-  test.onclick = async () => {
-    if (test.disabled) return;
-    const xb = extraBodyOf(draft.extraBody);
-    if (xb.error) { out.hidden = false; out.replaceChildren(el("div", "hint err", xb.error)); return; }
-    test.disabled = true;
-    test.classList.add("busy");
-    out.hidden = false;
-    out.replaceChildren(el("div", "hint", t("Checking…")));
-    try {
-      const r = await api("provider/test-" + kind, form());
-      out.replaceChildren();
-      for (const x of r.results) {
-        const result = el("div", "hint " + (x.ok ? "ok" : x.error ? "err" : "warn"));
-        const endpoint = kind === "search" && x.protocol === "responses" ? "Codex web.run (/alpha/search)" : apiLabel(x.protocol);
-        const label = endpoint + (x.model ? " · " + x.model : "");
-        result.textContent = label + " · " + (x.ok ? t(words.ok) : x.error ? t(words.failed) + ": " + (x.status ? x.status + " · " : "") + t(x.error) : t(words.unknown));
-        out.append(result);
-      }
-      out.append(el("div", "hint", t(words.note)));
-    } catch (e) { out.replaceChildren(el("div", "hint err", e.message)); }
-    finally { test.disabled = false; test.classList.remove("busy"); }
-  };
+  wrap.append(control);
+  import("./provider-tests.js").then((m) => m.mountNativeTest(wrap, control, kind, form))
+    .catch((e) => wrap.append(el("div", "hint err", e.message)));
   return wrap;
 }
 
@@ -11579,6 +11516,11 @@ function chosenIds() {
   return [...typed[0] && draft.dashed || [], ...draft.chosen, ...typed].filter((id, i, all) => all.indexOf(id) === i);
 }
 
+function inheritedModelsOfDraft() {
+  const chosen = new Set(draft.chosen), typed = typedIds(draft.typed);
+  return draft.inheritedModels.filter((id) => chosen.has(id) && !typed.includes(id));
+}
+
 // noneChosen: Select none kept, nothing picked or served (#1818)
 const noneChosen = () => !!draft.none && !chosenIds().length;
 // Picked only, none picked: Save is refused (yuancjun)
@@ -11732,7 +11674,11 @@ function renderModels(p) {
     const measure = () => {
       if (!chips.isConnected) return;
       const most = Math.min(MCHIPS_MAX, innerHeight * 0.4);
-      fold.hidden = !(foldNeeded[p.id] = chips.scrollHeight > (modelsOpen ? most : chips.clientHeight) + 1);
+      const hidden = !(foldNeeded[p.id] = chips.scrollHeight > (modelsOpen ? most : chips.clientHeight) + 1);
+      if (fold.hidden === hidden) return;
+      const scrolling = fold.closest(".ebody"), top = scrolling?.scrollTop;
+      fold.hidden = hidden;
+      if (scrolling) scrolling.scrollTop = top;
     };
     // measured once on the page, till then as last (indexyz)
     fold.hidden = !foldNeeded[p.id];
@@ -12375,7 +12321,15 @@ function renderModels(p) {
   const addOne = el("button", "text action", t("Add model"));
   addOne.title = t("Add a model the list doesn't have, by its id (several: comma separated)");
   addOne.disabled = !add.value.trim();
-  const take = () => { if (!add.value.trim()) return; draft.chosen = chosenIds(); draft.typed = add.value = ""; addOne.disabled = true; draw(); };
+  const take = () => {
+    if (!add.value.trim()) return;
+    const typed = typedIds(draft.typed);
+    draft.inheritedModels = draft.inheritedModels.filter((id) => !typed.includes(id));
+    draft.chosen = chosenIds();
+    draft.typed = add.value = "";
+    addOne.disabled = true;
+    draw();
+  };
   addOne.onclick = take;
   add.oninput = () => { draft.typed = add.value; addOne.disabled = !add.value.trim(); };
   add.onkeydown = (e) => {
@@ -12388,12 +12342,17 @@ function renderModels(p) {
   const refresh = el("button", "text action fetch-models", t(p.fetched ? "Fetch models again" : "Fetch models"));
   refresh.title = t("Ask the vendor for its model list with the key typed here, and again after the key moves to another group: picks it no longer lists are dropped, ids added by hand stay");
   refresh.onclick = async () => {
+    const own = draft;
     refresh.classList.add("busy");
     try {
       const r = await api("provider/models", { ...asTyped(), id: p.id });
       status(t("{p}: {n} models", { p: p.name, n: r.count }), "ok");
-      // picks the vendor dropped leave this editor's draft too, or Save put them back
-      if (r.dropped?.length && editing === p.id && draft) draft.chosen = draft.chosen.filter((x) => !r.dropped.includes(x));
+      if (draft === own && editing === p.id) {
+        const dropped = new Set(r.dropped);
+        const listed = r.provider?.models && new Set(r.provider.models.map((m) => m.id));
+        const inherited = new Set(draft.inheritedModels);
+        draft.chosen = draft.chosen.filter((id) => !inherited.has(id) || (!dropped.has(id) && (!listed || listed.has(id))));
+      }
       // the redraw keeps the draft and its picks (#464)
       await loadProviders();
     } catch (e) { statusErr(e); refresh.classList.remove("busy"); }
@@ -14220,72 +14179,6 @@ function balanceError(err) {
   return "";
 }
 
-// An account token needs a Balance URL; /api/usage/token and sub2api's
-// /v1/usage take API keys only. Other URLs are left alone.
-function balanceFix(p) {
-  const box = el("div", "bal-fix");
-  const origin = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.origin : ""; } catch { return ""; } };
-  box.refresh = () => {
-    box.replaceChildren();
-    box.className = "bal-fix";
-    const tok = !!draft.balanceToken || (!!p?.balanceToken?.set && !draft.clearBalanceToken);
-    if (!tok) return;
-    const u = (draft.balanceURL || "").trim();
-    let path = "";
-    try { path = new URL(u).pathname.replace(/\/+$/, ""); } catch {}
-    let why = "";
-    if (path === "/api/usage/token") why = t("…/api/usage/token takes the API key, not this token: for the account's balance, new-api uses /api/user/self; sub2api uses /api/v1/user/profile.");
-    else if (path === "/v1/usage") why = t("…/v1/usage takes the API key, not this token: for the account's balance, a sub2api panel uses /api/v1/user/profile.");
-    else if (!u) why = t("The token needs a Balance URL: a new-api relay uses /api/user/self; a sub2api panel uses /api/v1/user/profile to read the account's balance.");
-    if (why) {
-      box.classList.add("warn");
-      box.append(el("span", "", why));
-      const site = origin(u) || origin(draft.chat || draft.anthropic || draft.responses || "");
-      if (!site) return;
-      // sub2api's /v1/usage has one account query beside it: its panel's
-      for (const to of (path === "/v1/usage" ? ["/api/v1/user/profile"] : ["/api/user/self", "/api/v1/user/profile"]).map((q) => site + q)) {
-        const use = el("button", "text action", t("Use {url}", { url: to }));
-        use.onclick = () => {
-          draft.balanceURL = to;
-          // An unrelated expression belongs to the user, so changing the
-          // endpoint must not overwrite it.
-          if (!(draft.balancePath || "").trim() || /total_(available|granted|used)|unlimited_quota|^\s*\$?remaining\s*$/.test(draft.balancePath)) draft.balancePath = balanceFieldOf(to);
-          const ed = box.closest(".editor");
-          const bal = ed?.querySelector(".bal-url");
-          const field = ed?.querySelector(".bal-path");
-          if (bal) bal.value = draft.balanceURL;
-          if (field) { field.value = draft.balancePath; field.placeholder = balanceFieldOf(draft.balanceURL); }
-          // the Balance URL's own fold, not the first one in the editor
-          if (bal) shown(bal);
-          box.refresh();
-        };
-        box.append(use);
-      }
-      return;
-    }
-    // new-api wants the user's id in New-Api-User (zxc56823)
-    if (path === "/api/user/self") {
-      draft.headers = draft.headers || [];
-      const have = newAPIUserOf(draft.headers);
-      const row = el("label", "bal-uid");
-      const uid = input(have, t("in the site's personal settings"));
-      uid.inputMode = "numeric";
-      const bad = () => uid.classList.toggle("bad", !!uid.value.trim() && !/^\d+$/.test(uid.value.trim()));
-      bad();
-      uid.oninput = () => {
-        setNewAPIUser(draft.headers, uid.value.trim());
-        bad();
-        box.closest(".editor")?.querySelector(".headers")?.render?.();
-      };
-      row.append(el("span", "bal-uid-name", t("User ID")), uid);
-      box.append(row);
-      if (!have) box.append(el("span", "bal-uid-why", t("A new-api relay also asks for your user ID with the token. It is in the site's personal settings.")));
-    }
-  };
-  box.refresh();
-  return box;
-}
-
 // accountRefresh: an account row's refresh, then its rows read again
 function accountRefresh(agent, p, user) {
   // a ChatGPT API account showing its Codex twin's reading (samePlanReadings) reads that one again
@@ -15026,8 +14919,9 @@ function accountModelsDraft(p) {
 function acctOffered(p) { return [...new Set([...p.models.filter((m) => m.on).map((m) => m.id), ...mediaOn(p, "drawIds", "hiddenDrawers"), ...mediaOn(p, "filmIds", "hiddenVideomakers")])]; }
 async function saveAccountModelsDraft(body) {
   if (!body) return;
+  const a = acctModels, chosen = a?.chosen;
   await api("provider/accountmodels", body);
-  acctModels = null;
+  if (acctModels === a && a?.chosen === chosen) acctModels = null;
 }
 // It gives the pill, and the open picker the row ends with, or null.
 // The image (drawIds) or video (filmIds) models ticked in p's editor, its
@@ -15865,18 +15759,25 @@ function renderMove(p) {
   return field(t("Runs on"), box, onPlugin ? t("magpie's built-in is retired, so this subscription stays on its plugin.") : t("If an account doesn't work through the plugin, nothing changes."));
 }
 
-async function providerAction(action, body, okMsg, base = "provider/") {
+async function providerAction(action, body, okMsg, base = "provider/", before) {
+  const was = editing, previous = draft;
+  const ownsEditor = () => editing === was && draft === previous;
   if (action === "delete" && !await confirmRemoval(providers?.providers.find((p) => p.id === body.id)?.name || body.id,
     "Its saved configuration will be removed. Agents using it may switch to another provider or their default model.")) return false;
   try {
-    const was = editing;
+    if (before) await before();
     providers = await api(base + action, body);
-    dropSigningIn(was); // saved or removed, the editor takes its sign-in with it
-    editing = null;
-    draft = null;
-    importing = null;
-    adding = false;
-    presetQuery = "";
+    if (ownsEditor()) {
+      dropSigningIn(was);
+      await window.Sub2API?.cancelEditor(was);
+      if (ownsEditor()) {
+        editing = null;
+        draft = null;
+        importing = null;
+        adding = false;
+        presetQuery = "";
+      }
+    }
     renderProviders();
     state = await api("state");
     renderAgents();
@@ -15885,21 +15786,33 @@ async function providerAction(action, body, okMsg, base = "provider/") {
     saidMoved(providers.placed ? t("Saved at {region}: the key is that region's", { region: t(providers.placed) }) : okMsg);
     return true;
   } catch (e) {
-    // a Remove may have gone through before what failed: the list as it is
-    // now, and the editor of a provider gone closes, rather than stay open
-    // on it for a second Remove to say there is no such provider
-    if (action === "delete" && typeof editing === "string") {
+    if (action === "save" && e.status === 409) {
+      // Never replay a stale draft.
+      if (ownsEditor() && draft) draft.saveRevisionConflict = true;
+      try { providers = await api("providers"); } catch { /* the conflict stays visible below */ }
+      renderProviders();
+      if (ownsEditor()) {
+        editorError(e.message, "err");
+        for (const b of document.querySelectorAll(".editor .busy")) doneSaving(b);
+      } else statusErr(e);
+      return false;
+    }
+    // A failed Remove rereads state so an already removed provider's editor closes.
+    if (action === "delete" && typeof was === "string") {
       try {
         providers = await api("providers");
-        if (!providers.providers.some((p) => p.id === editing)) {
-          editing = null; draft = null;
+        if (!providers.providers.some((p) => p.id === was)) {
+          if (ownsEditor()) {
+            await window.Sub2API?.cancelEditor(was);
+            if (ownsEditor()) { editing = null; draft = null; }
+          }
           renderProviders();
           return statusErr(e);
         }
       } catch { /* the error below says enough */ }
     }
-    if (!editorError(e.message, "err")) statusErr(e);
-    for (const b of document.querySelectorAll(".editor .busy")) doneSaving(b);
+    if (!ownsEditor() || !editorError(e.message, "err")) statusErr(e);
+    if (ownsEditor()) for (const b of document.querySelectorAll(".editor .busy")) doneSaving(b);
   }
 }
 

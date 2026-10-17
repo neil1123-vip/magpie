@@ -117,7 +117,7 @@ function keyPriceRateLine(it) {
   box.classList.add("key-price-rate");
   box.inputMode = "decimal";
   box.setAttribute("aria-label", t("Price rate of {user}", { user: it.name }));
-  box.oninput = () => { draft.keyPriceRates[it.k] = box.value; };
+  box.oninput = () => { draft.keyPriceRates[it.k] = box.value; draft.keyPriceRatesChanged = true; };
   line.append(who, box, factor);
   return line;
 }
@@ -198,11 +198,9 @@ function endpointPriceRatesOf(ed) {
   return map;
 }
 // keyPriceRates is each key's own price rate as saved, the keys left
-// empty out; a key typed wrong is focused and named, and gives null. An
-// editor that drew no lines sends them as they were (undefined). It puts
-// the top-up rate in body too, when the editor drew its box, and each
-// API's own rate when it drew theirs, and gives null when one is typed
-// wrong.
+// empty out. It validates top-up and API rates even when key rates were
+// left untouched. Only edited key rates are sent, so background updates survive.
+// An invalid field is focused and named, and gives null.
 window.keyPriceRates = function (ed, body) {
   const top = ed.querySelector("input.top-up-rate");
   if (top && (body.topUpRate = topUpRateOf(top)) === undefined) return null;
@@ -210,7 +208,7 @@ window.keyPriceRates = function (ed, body) {
   if (every && body.topUpRate != null && (body.rateReadHours = rateReadHoursOf(every)) === undefined) return null;
   if (ed.querySelector("input.key-rate-factor") && (body.keyRateFactors = keyRateFactorsOf(ed)) === null) return null;
   if (ed.querySelector(".ep-rates") && (body.endpointPriceRates = endpointPriceRatesOf(ed)) === null) return null;
-  if (!ed.querySelector(".key-rates")) return undefined;
+  if (!draft.keyPriceRatesChanged || !ed.querySelector(".key-rates")) return undefined;
   const map = {};
   for (const [k, v] of Object.entries(draft.keyPriceRates || {})) {
     const s = String(v ?? "").trim();

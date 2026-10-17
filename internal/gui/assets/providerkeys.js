@@ -70,11 +70,10 @@
       }, "Gateway keys that may use this provider", "sess-menu", "right", false, keys.length > 8 ? "Search keys" : "");
     };
   };
-  // the draft's changes, written before the provider is saved
-  window.saveGatewayKeys = async function (p) {
-    const d = draft?.gatewayKeys;
+  // the changes at Save, even if the editor changed during an earlier write
+  window.saveGatewayKeys = async function (p, source, d) {
     if (!p || !d || d.id !== p.id || (!d.add.length && !d.remove.length)) return;
     await api("provider-keys", { provider: p.id, add: d.add, remove: d.remove });
-    if (draft) draft.gatewayKeys = undefined;
+    if (draft === source && source.gatewayKeys === d) source.gatewayKeys = undefined;
   };
 })();

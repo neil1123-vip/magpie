@@ -304,6 +304,10 @@ func TestPicksGoneForGoodServeTheList(t *testing.T) {
 	if err := Save(*p); err != nil {
 		t.Fatal(err)
 	}
+	p, err := Find("our-free-model")
+	if err != nil {
+		t.Fatal(err)
+	}
 	p.MaxRPM = 10
 	p.DelistedAt = time.Time{}
 	if err := Save(*p); err != nil {

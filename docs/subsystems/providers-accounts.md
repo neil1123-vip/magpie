@@ -76,7 +76,34 @@ period under it (`settings.UsageBound`, *Merge into…* on the card's menu;
 [GUI shell](gui-shell.md)). That is display only: each provider routes,
 holds keys, alerts and keeps its history as before.
 
+Sub2API panel credentials, existing balance bindings, background group-rate
+monitoring and manual price application are described in
+[Sub2API accounts and group rates](sub2api.md).
+
 ## Responsibilities and sources of truth
+
+The editor's opaque `SaveRevision` checks the fields its main form can replace.
+Keys, account settings, list schedules and Sub2API bindings and key prices have
+independent writes; `SaveWithRevision` preserves their latest values under the
+write lock, including a key's explicit choice of all models (`AccountModelsAll`),
+using a Remote magpie that points at this magpie anyway (`KeepSelf`), and
+the provider's independent Use first choice (`UseFirst`).
+A blank main key keeps the latest first key and its metadata.
+An explicit replacement also checks that first key's identity. Account proxies
+are checked only when the form explicitly changes or clears them; their check
+includes the key identities, so a proxy for a removed key cannot be silently
+discarded. An untouched proxy map is omitted and kept under the lock.
+Derived model-list baselines are recalculated from the current stored provider.
+If a model refresh only takes picks off the list, the form can still save its
+order for the remaining picks when their stored order matches the opening
+order. It keeps delisted models and the catalog baseline, discards vanished
+suggestions inherited from the opening catalog, and keeps IDs typed by the user.
+Independent actions therefore keep an open form usable, while overlapping
+edits to its name, endpoint, source rate, key or proxies still reject stale
+writes. Local `Find`/`Save` operations separately retain a full stored snapshot
+revision and reject a delayed replacement that would erase an intervening
+change. Adding a source expects its chosen ID to remain absent. The provider-file
+comparison also rejects a write when the file changes during the operation.
 
 | Part | Responsibility | Source |
 | --- | --- | --- |
@@ -201,6 +228,7 @@ For a key provider, Test, Test models and Detect ask Chat, Responses and Message
 ## 原生搜索检测
 
 自定义供应商编辑器的“自己能联网搜索”旁有“检测”按钮。
+搜索与压缩检测共用的前端组件在 `provider-tests.js`，打开相应编辑器时按需加载。
 `POST /api/provider/test-search` 使用当前表单的地址、模型选择、
 请求头、代理和鉴权方式。Anthropic 探针还会带上当前表单的额外请求体。
 未重填密钥时沿用已保存供应商或复制来源的密钥。新建预设使用其默认端点，

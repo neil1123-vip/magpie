@@ -73,7 +73,7 @@ func TestKeysBalanceAuth(t *testing.T) {
 		t.Fatalf("no relay in %s", w.Body)
 	}
 	// the editor's Save, which knows nothing of it, keeps it
-	if w := do("POST", "/api/provider/save", `{"id":"relay","from":"relay","name":"Relay","chat":"http://127.0.0.1:1/v1","balanceURL":"http://127.0.0.1:1/api/user/self","key":""}`); w.Code != 200 {
+	if w := do("POST", "/api/provider/save", currentProviderForm(t, `{"id":"relay","from":"relay","name":"Relay","chat":"http://127.0.0.1:1/v1","balanceURL":"http://127.0.0.1:1/api/user/self","key":""}`)); w.Code != 200 {
 		t.Fatalf("save: %d %s", w.Code, w.Body)
 	}
 	if p, _ := provider.Find("relay"); p.KeyBalanceAuth[b].Token != "tok-b" {

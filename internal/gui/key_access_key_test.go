@@ -39,6 +39,9 @@ func TestKeysAccessKey(t *testing.T) {
 		mux.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
 		return w
 	}
+	p, _ := provider.Find("volcengine")
+	form := currentProviderForm(t, `{"id":"volcengine","from":"volcengine","name":"Volcengine Ark","preset":"volcengine","key":"","chat":"`+
+		p.Chat+`","responses":"`+p.Responses+`","anthropic":"`+p.Anthropic+`","catalog":"volcengine","accessKeyID":"AK-1"}`)
 	if w := do("POST", "/api/keys/accesskey", `{"id":"volcengine","ref":"`+b+`","accessKeyID":"AK-2","secret":"SK-2-secret"}`); w.Code != 200 {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
@@ -85,10 +88,8 @@ func TestKeysAccessKey(t *testing.T) {
 	if found != 2 {
 		t.Fatalf("providers in %s", w.Body)
 	}
-	// the editor's Save, which knows nothing of it, keeps it
-	p, _ := provider.Find("volcengine")
-	if w := do("POST", "/api/provider/save", `{"id":"volcengine","from":"volcengine","name":"Volcengine Ark","preset":"volcengine","key":"","chat":"`+
-		p.Chat+`","responses":"`+p.Responses+`","anthropic":"`+p.Anthropic+`","catalog":"volcengine","accessKeyID":"AK-1"}`); w.Code != 200 {
+	// A form opened before the key's separate edit keeps the new credential.
+	if w := do("POST", "/api/provider/save", form); w.Code != 200 {
 		t.Fatalf("save: %d %s", w.Code, w.Body)
 	}
 	if p, _ := provider.Find("volcengine"); p.KeyAccessKeys[b].Secret != "SK-2-secret" || p.SecretAccessKey != "SK-1" {

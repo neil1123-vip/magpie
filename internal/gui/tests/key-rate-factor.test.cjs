@@ -133,7 +133,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(saved.action, "save");
         assert.deepEqual(saved.body.keyRateFactors, { aaaaaaaaaa: 0.8, bbbbbbbbbb: 1.5 });
         assert.equal(saved.body.topUpRate, 0.07);
-        assert.deepEqual(saved.body.keyPriceRates, { cccccccccc: 0.3 });
+        assert(!Object.hasOwn(saved.body, "keyPriceRates"), "editing a factor leaves explicit key prices to the server");
 
         await page.locator(".row.provider", { hasText: "Relay" }).click();
         await unfold(page);

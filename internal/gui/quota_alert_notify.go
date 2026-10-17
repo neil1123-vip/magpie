@@ -18,6 +18,7 @@ import (
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/sub2api"
 )
 
 // notifier is the system's notifications, started the first time an alert
@@ -207,8 +208,23 @@ func (h *host) watchAlerts() {
 				n.sendAs(signInKind(a.Provider), title, body)
 			})
 		})
-		// until this one hands the gateway to the new version, which
-		// alerts from then on (#4938, reaching.go)
+		provider.SetSub2APINotifier(func(c sub2api.Change) {
+			id := "magpie-sub2api-" + c.ID
+			queue, send, err := prepareSub2APIToast(n, id, sub2apiChangeText(trayLang(settings.Load().Lang, systemLang), c))
+			if err != nil {
+				c.ReportNotification(err)
+				return
+			}
+			queue(func() error {
+				if c.WithCurrent == nil {
+					return nil
+				}
+				err := c.WithCurrent(send)
+				c.ReportNotification(err)
+				return err
+			})
+		})
+		// Stop alerting when this process hands off the gateway.
 		keepReaching(func(ctx context.Context) {
 			provider.WatchQuotas(ctx, wake, func(a provider.QuotaAlert) {
 				s := settings.Load()

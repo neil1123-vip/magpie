@@ -346,7 +346,10 @@ type providerJSON struct {
 	// (provider.QuotaGroup), each a window on its card
 	QuotaGroups []provider.QuotaGroup `json:"quotaGroups,omitempty"`
 	// NoBalanceProbe: the look for a balance query is turned off
-	NoBalanceProbe bool `json:"noBalanceProbe,omitempty"`
+	NoBalanceProbe  bool                     `json:"noBalanceProbe,omitempty"`
+	Sub2API         *provider.Sub2APIBinding `json:"sub2api,omitempty"`
+	Sub2APIRevision string                   `json:"sub2apiRevision,omitempty"`
+	SaveRevision    string                   `json:"saveRevision"`
 	// the query magpie found by itself for a relay added by hand with no
 	// Balance URL, and its field (provider.BalanceFound)
 	BalanceFound      string `json:"balanceFound,omitempty"`
@@ -1186,6 +1189,7 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		Catalog: p.Catalog, Website: p.Website, KeysURL: p.KeysURL,
 		Proxy: p.Proxy, AccountProxies: p.AccountProxies, AccountModels: p.AccountModels, AccountCaps: p.AccountCaps, AccountWindowCaps: p.AccountWindowCaps, AccountWindowAmounts: p.AccountWindowAmounts, AccountNames: p.AccountNames, Headers: p.Headers, ExtraBody: p.ExtraBody, ReplyHeaders: p.ReplyHeaders, PassHeaders: p.PassHeaders, Searches: p.Searches, Cline: p.ClinePinnable(), PinUpstream: p.PinUpstream, Unredacted: p.Unredacted, CountFree: p.CountFree, Billing: p.Billing, BillingKind: p.BillingKind(), InsecureTLS: p.InsecureTLS, TakesInsecureTLS: p.TakesInsecureTLS(), HTTP1: p.HTTP1, TakesHTTP1: p.TakesHTTP1(), ClientCert: tilde(p.ClientCert), ClientKey: tilde(p.ClientKey), ServerCA: tilde(p.ServerCA), TakesClientCert: p.TakesClientCert(), ServerPin: p.ServerPin, TakesServerPin: p.TakesServerPin(), Resolve: p.Resolve, TakesResolve: p.TakesResolve(), Addresses: p.Addresses, Socket: p.Socket, TakesSocket: p.TakesSocket(), LimitRestOff: p.LimitRestOff, TakesLimitRestOff: p.TakesLimitRestOff(), UpstreamProviders: p.UpstreamProviders, ImageFilesOff: p.ImageFilesOff, TakesImageFiles: p.TakesImageFiles(), Flex: p.Flex, TakesFlex: p.TakesFlex(), NativeCompaction: p.NativeCompaction, CarriesCompaction: p.CarriesCompaction(), PassUserAgent: !p.MagpieUserAgent, OwnClient: p.OwnClient(), PassErrors: p.PassErrors, TakesPassErrors: p.TakesPassErrors(), StreamOff: p.StreamOff, AuthHeader: p.AuthHeader, BothAuth: p.BothAuth(), BalanceURL: p.BalanceURL, BalancePath: p.BalancePath, BalanceMethod: p.BalanceMethod, QuotaGroups: p.QuotaGroups, NoBalanceProbe: p.NoBalanceProbe, ModelsURL: p.ModelsURL, MediaURL: p.MediaURL, MediaAPI: p.MediaAPI, ListOff: p.ListsOff(), TakesListOff: p.Account == nil && !p.IsPlugin() && !p.DecideOnly(), TakesModelHeaders: p.Account == nil, PicksUpstream: p.PicksUpstream(), DecideAPIKind: p.DecideAPIKind(),
 		Ready: p.Ready(), Chosen: p.PicksOf(avail), Agents: make([]providerAgent, 0, len(agents)),
+		Sub2API: provider.Sub2APISafeBinding(p), Sub2APIRevision: provider.Sub2APIRevision(p), SaveRevision: p.SaveRevision,
 		Fallback: p.Fallback, Routing: p.Routing, Sink: p.Sink, UseFirst: p.UseFirst, NoStandIn: p.NoStandIn, Affinity: p.Affinity, KeepLogin: p.KeepLogin, KeepLoginAs: p.KeepLoginAs, SwitchOnly: p.SwitchOnly, RestartApp: p.RestartApp, AutoSwitch: p.AutoSwitchOn(), Self: p.SelfAnswered(), KeepSelf: p.KeepSelf, ThisDevice: p.ThisDevice, CapStop: p.CapStop, CapCareful: p.CapCareful, Unlisted: p.Unlisted, NoModels: p.ServesNone(), BestInFamily: p.BestInFamily && len(p.Models) == 0 && !p.NoModels, FreeOnly: p.FreeOnly && len(p.Models) == 0 && !p.NoModels, Off: p.Off, Contexts: p.Contexts,
 		MaxConcurrency: p.MaxConcurrency, PluginConcurrency: p.PluginConcurrency(), MaxAccounts: p.MaxAccounts, PluginAccounts: p.PluginAtOnce(), PriceRate: p.PriceRate, KeyPriceRates: p.KeyPriceRates, TopUpRate: p.TopUpRate, RateReadHours: p.RateReadHours, KeyGroupRates: keyGroupRatesOf(p), KeyRateFactors: p.KeyRateFactors, EndpointPriceRates: p.EndpointPriceRates, RateEndpoints: rateEndpointsOf(p), AgentAccounts: p.AgentAccounts,
 		RateWindows: p.RateWindows, RateNow: rateNowOf(p, time.Now()),
@@ -2386,7 +2390,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// is the same (#7687)
 			ClearSessionToken bool `json:"clearSessionToken"`
 			// From is the id the provider had: another is a rename
-			From string `json:"from"`
+			From            string   `json:"from"`
+			SaveRevision    string   `json:"saveRevision"`
+			InheritedModels []string `json:"inheritedModels"`
 			// LibraryMCP, on a Remote magpie, is its editor's switch: its
 			// router a Library server (library.SetRemoteMCP); left out,
 			// it stays as it is
@@ -3026,9 +3032,6 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				if in.TopUpRate > 0 && (old == nil || old.TopUpRate != in.TopUpRate || old.RateReadHours != in.RateReadHours) {
 					defer provider.ReadKeyRatesSoon()
 				}
-				if in.KeyPriceRates == nil && old != nil {
-					in.KeyPriceRates = old.KeyPriceRates
-				}
 				if in.KeyRateFactors == nil && old != nil {
 					in.KeyRateFactors = old.KeyRateFactors
 				}
@@ -3082,10 +3085,8 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				if in.Patience == 0 && old != nil {
 					in.Patience = old.Patience
 				}
-				// each account's own proxy likewise: {} clears them
-				if in.AccountProxies == nil && old != nil {
-					in.AccountProxies = old.AccountProxies
-				}
+				// Omitted account proxies and keys are kept under the write lock;
+				// {} explicitly clears proxies, and a nonempty key replaces it.
 				// each account's own models are set on their own, with
 				// accountmodels
 				if old != nil {
@@ -3163,9 +3164,6 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				// and a Vertex AI provider's project and credentials
 				if in.Vertex == nil && old != nil {
 					in.Vertex = old.Vertex
-				}
-				if in.Key == "" && old != nil {
-					in.Key = old.Key
 				}
 				if in.BalanceToken == "" && old != nil && !req.ClearBalanceToken {
 					in.BalanceToken = old.BalanceToken
@@ -3254,8 +3252,8 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				}
 				// the editor's picks are made from the list it shows: a
 				// model listed since, served beside the picks and unticked
-				// there, stays out (provider.SavePicks)
-				if err := provider.SavePicks(in); err != nil {
+				// there, stays out
+				if err := provider.SaveWithRevision(in, req.SaveRevision, req.InheritedModels...); err != nil {
 					fail(rw, err)
 					return
 				}

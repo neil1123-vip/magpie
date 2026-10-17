@@ -97,12 +97,7 @@ func TestAddedProviderTakesNoAutomaticPick(t *testing.T) {
 	}
 
 	// the held provider turned off: the slot is empty, and the next fills it
-	p, err := provider.Find("oai")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.Off = true
-	if err := provider.Save(*p); err != nil {
+	if err := provider.SetOff("oai", true); err != nil {
 		t.Fatal(err)
 	}
 	if m := AutoVision(); m != "anth/eye" {
@@ -115,8 +110,7 @@ func TestAddedProviderTakesNoAutomaticPick(t *testing.T) {
 		t.Fatalf("held %+v with oai off, want anth", f)
 	}
 	// and turned on again it doesn't take the slot back from anth
-	p.Off = false
-	if err := provider.Save(*p); err != nil {
+	if err := provider.SetOff("oai", false); err != nil {
 		t.Fatal(err)
 	}
 	if m := AutoVision(); m != "anth/eye" {

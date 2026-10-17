@@ -28,6 +28,10 @@ func TestAgentAccountRoute(t *testing.T) {
 	if err := provider.Save(provider.Provider{ID: "single", Name: "Single", Chat: "https://example.invalid/v1", Key: "sk-1"}); err != nil {
 		t.Fatal(err)
 	}
+	opened, err := provider.Find("relay")
+	if err != nil {
+		t.Fatal(err)
+	}
 	mux := http.NewServeMux()
 	providerRoutes(mux, nil)
 	post := func(action string, body any) *httptest.ResponseRecorder {
@@ -61,7 +65,7 @@ func TestAgentAccountRoute(t *testing.T) {
 		t.Fatal("a key the provider hasn't was taken")
 	}
 	// the editor's save, which carries no choice, keeps it
-	if w := post("save", map[string]any{"id": "relay", "from": "relay", "name": "Relay", "chat": "https://example.invalid/v1"}); w.Code != 200 {
+	if w := post("save", map[string]any{"id": "relay", "from": "relay", "name": "Relay", "chat": "https://example.invalid/v1", "saveRevision": opened.SaveRevision}); w.Code != 200 {
 		t.Fatalf("save: %d %s", w.Code, w.Body)
 	}
 	if got := provider.AgentAccounts("claude"); len(got) != 1 || got[0] != "relay/"+work {

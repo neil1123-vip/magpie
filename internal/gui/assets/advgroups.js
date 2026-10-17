@@ -2,15 +2,26 @@
 // headings (item 19 of the 11-17 scan: some thirty rows in one run read as
 // a wall). Each row keeps its own order inside its group, and a row this
 // list doesn't name stays with the row before it. A heading shows only
-// when Advanced holds rows of two groups or more. app.js's groupAdvanced
-// imports this when an editor first opens, so it weighs nothing on the
-// core.
+// when Advanced holds rows of two groups or more. app.js loads this with
+// the Providers view, so it weighs nothing on the core.
 // The editor's models in their order (modelorder.js) come with it, so an
 // editor's chips are drawn by maker from the first and never move (#7051's
 // wait covers both), and so do the Accounts box's Select and pool-ends
 // ticks (accountsbox.js).
 import "./modelorder.js";
 import "./accountsbox.js";
+
+// Open Advanced when the provider already uses one of its settings.
+window.advancedSet = function (d, p) {
+  return (d.headers || []).some(([k]) => (k || "").trim()) || !!(d.extraBody || "").trim() || !!(d.replyHeaders || d.passHeaders || "").trim() ||
+    !!d.proxyMode || Object.values(d.accountProxies || {}).some((x) => x?.mode) || Object.values({ ...d.keyPriceRates, ...(d.endpointPriceRates || p?.endpointPriceRates) }).some((v) => String(v).trim()) ||
+    [d.concurrency, d.maxAccounts, d.queueLimit, d.queueWait, d.firstToken, d.maxRPM, d.maxSessions, d.priceRate, d.topUpRate ?? p?.topUpRate, d.contexts, d.outputs, d.compacts].some((v) => String(v ?? "").trim()) ||
+    !!d.rateWindows?.length ||
+    !!(d.searches || d.authHeader || d.passUserAgent === false || d.unredacted || d.countFree || d.billing || d.pinUpstream || d.nativeCompaction || d.balanceToken || d.limitRestOff || d.noBalanceProbe || d.http1 || d.socket || d.imageFilesOff || d.flex || d.passErrors || p?.streamOff || d.clientCert || d.serverCA || d.serverPin || d.resolve) ||
+    !!d.fallback?.length || !!(p?.balanceToken?.set || p?.connectAgents || p?.maxImages) ||
+    !!(p?.accessKey && (p.accessKey.id || p.accessKey.secretSet));
+};
+
 (() => {
   const GROUPS = [
     ["Routing", ["Routing", "Rate limited", "Stays", "Resets", "Warm up", "Check in", "Claude Code", "Fallback", "Rests", "Errors", "Streaming"]],

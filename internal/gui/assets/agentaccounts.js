@@ -77,11 +77,10 @@
     return field(t("Accounts by agent"), box);
   };
 
-  // the draft's choices, written before the provider is saved
-  window.saveAgentAccounts = async function (p) {
-    const d = draft?.agentAccounts;
+  // The choices at Save, written before the provider is saved.
+  window.saveAgentAccounts = async function (p, source, d) {
     if (!p || !d || d.id !== p.id) return;
     for (const [agent, account] of Object.entries(d.set)) await api("provider/agentaccount", { id: p.id, agent, account });
-    if (draft) draft.agentAccounts = undefined;
+    if (draft === source && source.agentAccounts === d) source.agentAccounts = undefined;
   };
 })();
