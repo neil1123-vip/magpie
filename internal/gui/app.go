@@ -358,6 +358,11 @@ const panelStart = 520
 // showMain opens the window immediately; otherwise only the tray icon appears.
 // link is a magpie:// link the app was started with, to confirm and import.
 func Run(version string, showMain bool, link string) error {
+	if runtime.GOOS == "windows" {
+		if err := startDesktopLog(version); err != nil {
+			log.Println("desktop log:", err)
+		}
+	}
 	Version = version
 	webkitDefaults()
 	// `make dev` runs the backend on its own, so a Go change restarts only
@@ -481,6 +486,7 @@ func Run(version string, showMain bool, link string) error {
 			defer applog.Ended("quit")
 			unhookNoActivate()
 			stopEfficiencyMode()
+			log.Println("desktop: shutdown requested")
 			stopServing()
 			proc.EndProbes()
 			if handedOver.Load() {
