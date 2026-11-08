@@ -47,6 +47,9 @@ func writeVendorErrorFrom(w http.ResponseWriter, proto, upstream provider.Protoc
 	msg = cmp.Or(msg, providerError(p, res.Status, body))
 	told := upstreamTold(p.Name, res.StatusCode, res.Header, body, msg, p.IsPlugin())
 	if h := holdOf(w); h != nil {
+		if h.ctx != nil {
+			h.imageRecoveryRefused = recoveryImageRefused(h.ctx, res.StatusCode, body)
+		}
 		h.retellAs(msg, told)
 		// the agent's shape drops WorkBuddy's code, which says whether
 		// another member may answer (wbModelState, #8096)
