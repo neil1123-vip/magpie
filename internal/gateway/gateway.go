@@ -592,7 +592,9 @@ type Call struct {
 	Via   string    `json:"via,omitempty"` // the computer a remote magpie's request came from (AgentHeader)
 	// Kind: what the agent made the call for, when it isn't its turn —
 	// a Codex subagent's (callKind) — "" for a turn
-	Kind string `json:"kind,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	Recovery string `json:"recovery,omitempty"`
+	recovery *nativeRecovery
 	// For: the request a call of magpie's own (a web search) was made for
 	For *CallFor `json:"for,omitempty"`
 	// Masked: what masking swapped in it, nil for nothing
@@ -869,6 +871,10 @@ func (s *Server) record(c Call) {
 	hide := HidesRequestText()
 	if hide {
 		c = withoutText(c)
+	}
+	if c.recovery != nil {
+		c.recovery.calls = append(c.recovery.calls, c)
+		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -3064,7 +3070,7 @@ func estimate(req *Request) int {
 }
 
 // serve routes one parsed-enough request to its provider.
-func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Protocol, body []byte) {
+func (s *Server) serveCore(w http.ResponseWriter, r *http.Request, from provider.Protocol, body []byte) {
 	start := time.Now()
 	// magpie's own ask made while serving an agent's request — a search,
 	// an image description, a classifier asked through chat — is held to
@@ -3148,7 +3154,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	r = r.WithContext(withCodexPluginSubagent(r.Context(), codexPluginSubagent(cmp.Or(who.agent, agent), r.Header, body)))
 	var clientResponseID string // only a reply released to the client owns this ID
 	call := Call{Time: start, From: from, Model: unprefixed(modelOf(body)), Agent: who.agent, Via: who.via, Kind: requestCallKind(r.Header, metadata),
-		wire: archiving(r, capture, start, nil), headers: headerLogOf(r.Context())}
+		wire: archiving(r, capture, start, nil), headers: headerLogOf(r.Context()), recovery: nativeRecoveryOf(r)}
 	// an agent compacting its conversation is recorded as the compaction
 	// it is, as Codex's are by their header: Claude Code's compaction is a
 	// call its transcript never records (skipTranscript), so this row is
@@ -3863,7 +3869,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// trigger goes only where it can be asked as Codex sent it.
 	var checkpoint *checkpointWriter
 	if from == provider.Responses {
-		if cp, ok := checkpointOf(body); ok {
+		cp, hasCheckpoint, recoveryErr := recoveryCheckpoint(r, body)
+		if recoveryErr != nil {
+			writeError(w, from, 409, "Local recovery: "+recoveryErr.Error())
+			return
+		}
+		if hasCheckpoint {
 			checkpoint = &cp
 			kept, keptPl, left := checkpointReaders(cands, pl, cp)
 			if !left && compactionAside(call.Kind, asked) {
@@ -3883,6 +3894,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			}
 			cands, pl = kept, keptPl
 			if !left {
+				if recovery := nativeRecoveryOf(r); recovery != nil {
+					recovery.retry = true
+				}
 				call.Status, call.Error = 400, "native compaction sealed elsewhere"
 				writeError(w, from, 400, checkpointError(call.Model, cp))
 				turnedAway()
@@ -4372,7 +4386,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// (#1099)
 	var sealedBy *candidate
 	wantWhole := wantsWhole(r.Context())
-	if from == provider.Responses && (compactionTriggerIn(body) || unaryCompact(r)) {
+	nativeCompact := from == provider.Responses && (compactionTriggerIn(body) || unaryCompact(r))
+	if nativeCompact {
 		watch := &compactionWatch{w: w}
 		w = watch
 		defer func() {
@@ -4791,8 +4806,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		hw.reviewCalls = reviewed && reviewStalled
 		// a group member's reply that said nothing at all goes to the
 		// next member while one is left (emptyEnded, #6712); the last
-		// one's goes as it came
-		hw.emptyFails = isGroup && !last && !pass
+		// one's goes as it came. A native compaction may return only a checkpoint.
+		hw.emptyFails = isGroup && !last && !pass && !(from == provider.Responses && compactionTriggerIn(body))
 		// WorkBuddy's 400 11133 goes to the next one too (wbModelState)
 		hw.p = c.p
 		// Claude's and GPT's reasoning is held for a refusal after it only
@@ -4888,7 +4903,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		var asking, asked, wrote atomic.Int64
 		var nt netTrace // where the try's time went (TryNet)
 		attemptBody := body
-		if from == provider.Responses {
+		if from == provider.Responses && !nativeCompact && !recoveryProtected(r) {
 			// what another sealed, which this one refused earlier in the
 			// conversation, isn't sent to be refused again; its own is
 			if b, ok := withoutRefused(stuck, c.vendor(), attemptBody); ok {
@@ -4921,7 +4936,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			}
 		}
 		// a middleware's onProvider changes what this provider is sent
+		beforeMiddleware := attemptBody
 		attemptBody = triedOn(r.Context(), c.p, c.model, attemptBody)
+		if recovery := nativeRecoveryOf(r); recovery != nil && recovery.compact {
+			recovery.changedInput = recoveryHistoryChanged(beforeMiddleware, attemptBody)
+		}
 		// the system prompt the user gave this model goes after the
 		// agent's own (model_system.go)
 		attemptBody = withModelSystem(r, c.p, c.model, from, attemptBody)
@@ -5368,6 +5387,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 					defer release()
 					defer hw.watch()()
 					defer notePhase(ctx, "upstream")()
+					if err := s.prepareNativeRecovery(r, c, attemptBody); err != nil {
+						call.Status, call.Error = 409, err.Error()
+						if errors.Is(err, errRecoveryWindow) {
+							call.Status = 413
+						} else if recovery := nativeRecoveryOf(r); recovery != nil {
+							recovery.err = err
+						}
+						writeError(hw, from, call.Status, call.Error)
+						return
+					}
 					call.Status, call.Error = s.attempt(hw, r.WithContext(ctx), from, c.p, c.model, attemptBody, &call)
 				}()
 			}
@@ -5415,6 +5444,24 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			break
 		}
 		hw.settle()
+		if recovery := nativeRecoveryOf(r); recovery != nil {
+			if recovery.err != nil {
+				return
+			}
+			if recoveryProtected(r) && !hw.passing && hw.code() >= 400 &&
+				(foreignReasoning.Match(hw.errBody()) || hw.code() == 401 || hw.code() == 403 || hw.code() == 429 || hw.code() >= 500) {
+				recovery.retry = true
+				writeError(w, from, hw.code(), string(hw.errBody()))
+				return
+			}
+			if recovery.restored && recovery.capacity {
+				if !last {
+					continue
+				}
+				writeError(w, from, 413, call.Error)
+				return
+			}
+		}
 		if hw.handedOver {
 			// its refusal came after its reasoning went to the agent: the
 			// next try's stream follows it as the same reply
@@ -5734,7 +5781,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				continue
 			}
 		}
-		if resealed == 0 && from == provider.Responses && !hw.passing && hw.code() >= 400 && foreignReasoning.Match(hw.errBody()) {
+		if resealed == 0 && from == provider.Responses && !nativeCompact && !recoveryProtected(r) && !hw.passing && hw.code() >= 400 && foreignReasoning.Match(hw.errBody()) {
 			// a conversation back on an account it was on before carries
 			// what that one sealed itself beside another's: asked again
 			// first with only the other's left out (sealedWho), for its
@@ -5756,7 +5803,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				continue
 			}
 		}
-		if resealed < 3 && from == provider.Responses && !hw.passing && hw.code() >= 400 && foreignReasoning.Match(hw.errBody()) {
+		if resealed < 3 && from == provider.Responses && !nativeCompact && !recoveryProtected(r) && !hw.passing && hw.code() >= 400 && foreignReasoning.Match(hw.errBody()) {
 			// the conversation moved here from another account or vendor,
 			// whose seals this one can't read: asked again without them
 			// (its reasoning, and each message's, call's and web search's
@@ -6640,7 +6687,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// the body is read for why last, once the try is known to have
 		// failed: a reply held whole that passed is the whole reply, and
 		// failure over a 24MB one held its client past its timeout
-		if last && len(small) > 0 && pin == "" && (other == nil || upstreamDown(other.Status, []byte(other.Error))) && hw.failed() && !hw.passing && !hw.turnedAway && !hw.refused && !outgrew &&
+		if last && len(small) > 0 && (nativeRecoveryOf(r) == nil || !nativeRecoveryOf(r).restored) && pin == "" && (other == nil || upstreamDown(other.Status, []byte(other.Error))) && hw.failed() && !hw.passing && !hw.turnedAway && !hw.refused && !outgrew &&
 			(try.Fail == failQuota || try.Fail == failCredit ||
 				slices.Contains([]string{failQuota, failCredit}, failure(hw.code(), hw.errBody())) ||
 				upstreamDown(hw.code(), hw.errBody())) {
@@ -7665,6 +7712,9 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		}
 		path, body = at, b
 	}
+	if err := recoveryWireCheck(ctx, to, body); err != nil {
+		return nil, err
+	}
 	base := p.Base(to)
 	// Go's own free models too (provider.OpenCodeShaped), at Go
 	zenFree := p.OpenCodeShaped(topGet(body, "model").String())
@@ -7894,6 +7944,7 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 	// and the backend's load-balancer pin and Cloudflare cookies the
 	// account's replies set, as Codex's jar sends them (codex_cookies.go)
 	sendCodexCookies(req, turnAcct)
+	req.Header.Del("X-Magpie-Recovery-Token")
 	// a sign-in its vendor revoked isn't sent again: the next member is
 	// asked, and the agent told to sign in again (#1793)
 	if why, ok := provider.RevokedSignIn(p.Account, req); ok {
@@ -7925,6 +7976,9 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 	// a request asked again in the same ask (RetryOneAuth and the others
 	// below) goes on the wire again too, as long as it went
 	again := func(r *http.Request) (*http.Response, error) {
+		if err := recoveryWireCheck(ctx, to, body); err != nil {
+			return nil, err
+		}
 		n := sent
 		if r.ContentLength > 0 {
 			n = int(r.ContentLength)
@@ -8556,7 +8610,9 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	// them where they were made, when that was another provider or key
 	asSent, sentWhole, delta := body, body, false
 	var remote *remoteTurn
-	if proto == provider.Responses {
+	recovery := nativeRecoveryOf(r)
+	wholeRecovery := recovery != nil && (recovery.restored || recovery.pending != nil)
+	if proto == provider.Responses && !wholeRecovery {
 		sentWhole = prevElsewhere(r, p, body, false)
 		if body, delta = prevDelta(r, p, body); !delta {
 			body = sentWhole
@@ -8601,7 +8657,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			}
 		}
 	}
-	if (delta || proto == provider.Responses && (prevHeld(r) || prevClientWhole(r))) && (badRequest(res.StatusCode) || res.StatusCode == http.StatusNotFound) {
+	if !wholeRecovery && (delta || proto == provider.Responses && (prevHeld(r) || prevClientWhole(r))) && (badRequest(res.StatusCode) || res.StatusCode == http.StatusNotFound) {
 		// one it no longer holds: the conversation whole; and one another
 		// of its resources made (prevForeign): the whole, with the items
 		// magpie brought back naming nothing — or, for a conversation the
@@ -8613,7 +8669,10 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		next := body
 		switch {
 		case proto == provider.Responses && prevForeign(res.StatusCode, b):
-			next = prevElsewhere(r, p, asSent, true)
+			// Native recovery needs the original history to match its checkpoint.
+			if !unaryCompact(r) && (recovery == nil || !recovery.compact && !recoveryProtected(r)) {
+				next = prevElsewhere(r, p, asSent, true)
+			}
 		case delta && prevRefused(res.StatusCode, b):
 			next = sentWhole
 			if remote == nil && prevRelay(p) {
