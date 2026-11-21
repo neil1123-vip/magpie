@@ -69,6 +69,11 @@ func TestSub2APIAutomaticGroupsAndPricesRespectCurrentKeys(t *testing.T) {
 					map[string]any{"key": "sk-routed", "group_id": 142, "group_ids": []int{142, 151}},
 				}, "total": 6, "page": 1, "page_size": 100,
 			}})
+		case "/v1/sub2api/key":
+			if r.Header.Get("Authorization") != "Bearer sk-no-group" {
+				t.Error("key info was requested for a key whose group was already identified or was ineligible")
+			}
+			http.NotFound(w, r)
 		case "/v1/sub2api/billing":
 			var rate any
 			switch r.Header.Get("Authorization") {

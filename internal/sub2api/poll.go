@@ -65,10 +65,11 @@ func (c cooldown) err(now time.Time, generation uint64) error {
 }
 
 type monitorDisk struct {
-	Version   int                        `json:"version"`
-	Snapshot  Snapshot                   `json:"snapshot"`
-	Cooldowns map[string]cooldown        `json:"cooldowns,omitempty"`
-	Baselines map[string]monitorBaseline `json:"baselines,omitempty"`
+	Version       int                        `json:"version"`
+	Snapshot      Snapshot                   `json:"snapshot"`
+	Cooldowns     map[string]cooldown        `json:"cooldowns,omitempty"`
+	Baselines     map[string]monitorBaseline `json:"baselines,omitempty"`
+	KeyIdentities map[string]keyIdentity     `json:"keyIdentities,omitempty"`
 }
 
 type monitorBaseline struct {
@@ -107,7 +108,8 @@ type Monitor struct {
 	dir             string
 	panel           PanelRead
 	raw             PanelRead
-	billing         BillingRead
+	billing         KeyRead
+	keyInfo         KeyRead
 	targets         func() []Target
 	targetReader    func() ([]Target, error)
 	generationGuard func(string, uint64, func() error) error
@@ -123,12 +125,13 @@ type Monitor struct {
 	cool            map[string]cooldown
 	modes           map[string]modeCache
 	baselines       map[string]monitorBaseline
+	keyIdentities   map[string]keyIdentity
 	running         bool
 	sem             chan struct{}
 	now             func() time.Time
 }
 
-func NewMonitor(dir string, panel PanelRead, billing BillingRead) (*Monitor, error) {
+func NewMonitor(dir string, panel PanelRead, billing KeyRead) (*Monitor, error) {
 	if panel == nil || billing == nil || dir == "" {
 		return nil, fmt.Errorf("Sub2API monitor requires storage and request callbacks")
 	}
@@ -156,6 +159,12 @@ func (m *Monitor) SetRawReader(read PanelRead) {
 	if read != nil {
 		m.raw = read
 	}
+}
+
+func (m *Monitor) SetKeyInfoReader(read KeyRead) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.keyInfo = read
 }
 
 func (m *Monitor) SetTargets(targets func() []Target) {
@@ -545,6 +554,7 @@ func (m *Monitor) load() error {
 	m.snapshot = disk.Snapshot
 	m.cool = disk.Cooldowns
 	m.baselines = disk.Baselines
+	m.keyIdentities = mergeKeyIdentities(m.keyIdentities, disk.KeyIdentities)
 	if m.baselines == nil {
 		m.baselines = make(map[string]monitorBaseline)
 	}
@@ -733,6 +743,9 @@ func (m *Monitor) readPanel(ctx context.Context, session, path string, raw bool)
 	}
 	m.mu.Unlock()
 	resource := path
+	if strings.HasPrefix(path, "/api/v1/usage?") {
+		resource = "/api/v1/usage"
+	}
 	if raw {
 		resource += "|raw"
 	}

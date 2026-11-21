@@ -488,6 +488,133 @@ func TestSub2APIMonitorInvalidSourceDoesNotBlockOtherAccount(t *testing.T) {
 	}
 }
 
+func TestSub2APIMaskedKeyUsesKeyIdentityEndpoint(t *testing.T) {
+	const apiKey = "sk-1234567890abcdef"
+	for _, name := range []string{"owned", "not owned by panel account", "smart routing", "partial single route", "changed routing"} {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			priceHome(t)
+			var detailReads atomic.Int32
+			panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/v1/auth/login":
+					fmt.Fprint(w, `{"access_token":"panel-access","refresh_token":"panel-refresh"}`)
+				case "/api/v1/auth/me":
+					fmt.Fprint(w, `{"data":{"id":42}}`)
+				case "/wallet":
+					fmt.Fprint(w, `{"balance":12.5}`)
+				case "/api/v1/groups/available":
+					fmt.Fprint(w, `{"data":[{"id":43,"name":"GPT 不降智","rate_multiplier":0.12},{"id":67,"name":"Previous","rate_multiplier":0.75}]}`)
+				case "/api/v1/settings/public":
+					fmt.Fprint(w, `{"data":{"channel_monitor_mode":"v1"}}`)
+				case "/api/v1/channel-monitors":
+					fmt.Fprint(w, `{"data":[{"group_id":43,"availability_7d":98},{"group_id":67,"availability_7d":99}]}`)
+				case "/api/v1/keys":
+					fmt.Fprint(w, `{"data":{"items":[{"id":28596,"key_prefix":"sk-123","key_masked":"sk-123...cdef","group_id":43}],"total":1,"page":1,"page_size":100}}`)
+				case "/v1/sub2api/key":
+					if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+apiKey || r.Header.Get("Cookie") != "" {
+						t.Error("key identity did not use GET with only the configured API key")
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					mode := "single"
+					groups := `[{"id":43,"name":"GPT 不降智","primary":true}]`
+					if name == "smart routing" {
+						mode = "smart"
+					}
+					if name == "partial single route" {
+						groups = "[]"
+					}
+					fmt.Fprintf(w, `{"object":"sub2api.key","schema_version":1,"id":28596,"route_mode":%q,"groups":%s}`, mode, groups)
+				case "/api/v1/keys/28596":
+					detailReads.Add(1)
+					if r.Header.Get("Authorization") != "Bearer panel-access" {
+						t.Error("key ownership was not checked with the panel login")
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					if name == "not owned by panel account" {
+						http.NotFound(w, r)
+						return
+					}
+					group := 43
+					if name == "changed routing" {
+						group = 67
+					}
+					fmt.Fprintf(w, `{"data":{"id":28596,"group_id":%d,"group_ids":[%d]}}`, group, group)
+				case "/v1/sub2api/billing":
+					if r.Header.Get("Authorization") != "Bearer "+apiKey {
+						t.Error("billing did not use the configured API key")
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					fmt.Fprint(w, `{"effective_rate_multiplier":0.14}`)
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer panel.Close()
+
+			p := Provider{ID: "masked-panel-key", Chat: panel.URL + "/v1", Key: apiKey,
+				BalanceURL: panel.URL + "/wallet", BalancePath: "$balance",
+				KeyPriceRates: map[string]float64{keyID(apiKey): .75}}
+			if err := Save(p); err != nil {
+				t.Fatal(err)
+			}
+			session, monitor, err := Sub2APIServices()
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err = panelProvider(p.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input, err := Sub2APILoginInput(p.ID, panel.URL, "user@example.test", "password", false, Sub2APIRevision(p))
+			if err != nil {
+				t.Fatal(err)
+			}
+			login, err := session.Login(t.Context(), input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			account := login.Account
+			binding := Sub2APIBinding{Session: account.ID, Keys: []Sub2APIKeyBinding{
+				{ID: keyID(apiKey), GroupID: "67", GroupName: "Previous"},
+			}}
+			if err := BindSub2API(t.Context(), p.ID, binding, login.Revision, account.Generation); err != nil {
+				t.Fatal(err)
+			}
+			if err := monitor.SetAccountExpected(account.ID, true, nil, account.Generation, ""); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := monitor.Settings(account.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := monitor.RefreshAccount(t.Context(), account.ID, account.Generation, cfg.Revision); err != nil {
+				t.Fatal(err)
+			}
+			p, err = panelProvider(p.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			groups, rate := Sub2APIKeyBindings(p), sub2apiLocalKeyRate(p, keyID(apiKey))
+			if name == "owned" {
+				if len(groups) != 1 || groups[0].GroupID != "43" || groups[0].GroupName != "GPT 不降智" || rate != .14 {
+					t.Fatalf("masked key did not synchronize without a model request: groups=%+v rate=%g", groups, rate)
+				}
+			} else if len(groups) != 1 || groups[0].GroupID != "67" || groups[0].GroupName != "Previous" || rate != .75 {
+				t.Fatalf("unverified key changed its local group or rate: groups=%+v rate=%g", groups, rate)
+			}
+			if detailReads.Load() != 1 {
+				t.Fatalf("expected one panel ownership check, got %d", detailReads.Load())
+			}
+		})
+	}
+}
+
 func TestSub2APICommitRejectsReloginDuringRead(t *testing.T) {
 	for _, action := range []string{"bind", "apply-rate"} {
 		t.Run(action, func(t *testing.T) {

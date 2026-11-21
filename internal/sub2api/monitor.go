@@ -208,7 +208,7 @@ type Snapshot struct {
 }
 
 type PanelRead func(context.Context, string, string) ([]byte, error)
-type BillingRead func(context.Context, Target, Key) ([]byte, error)
+type KeyRead func(context.Context, Target, Key) ([]byte, error)
 
 // Synchronize commits verified readings under the monitor's current control ticket.
 // It performs local I/O only and returns the targets after its configuration write.

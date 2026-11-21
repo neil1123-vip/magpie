@@ -61,6 +61,7 @@ baselines, polling and notifications remain unchanged.
 | Protocol and session | Panel authentication, 2FA, identity, renewal, local credentials and account generations | [`protocol.go`](../../internal/sub2api/protocol.go), [`session.go`](../../internal/sub2api/session.go), [`store.go`](../../internal/sub2api/store.go) |
 | Monitor | Settings, group and key-rate readings, baselines, cooldowns, change records and notification eligibility | [`poll.go`](../../internal/sub2api/poll.go), [`monitor_poll.go`](../../internal/sub2api/monitor_poll.go), [`monitor_control.go`](../../internal/sub2api/monitor_control.go) |
 | Provider adapter | Existing balance requests, actual key groups, network context and local price commits | [`sub2api.go`](../../internal/provider/sub2api.go), [`sub2api_sync.go`](../../internal/provider/sub2api_sync.go) |
+| Automatic Key identity | Verify Key self-service data against panel ownership or correlate successful HTTP model requests with finalized panel usage | [`sub2api_request.go`](../../internal/provider/sub2api_request.go), [`key_identity.go`](../../internal/sub2api/key_identity.go), [`key_identity_read.go`](../../internal/sub2api/key_identity_read.go) |
 | API and UI | Safe DTOs, desktop write capability, source editor and Usage tab | [`sub2api.go`](../../internal/gui/sub2api.go), [`assets/sub2api/`](../../internal/gui/assets/sub2api/) |
 | Browser host | Short-lived WebView2 process, native restrictions, anonymous pipes and profile cleanup | [`sub2apibrowser/`](../../internal/sub2apibrowser/), [`browser.go`](../../internal/sub2api/browser.go) |
 | Wails preparation | Pinned, opt-in Windows hooks in a verified private module copy | [`build/sub2api-webview2/`](../../build/sub2api-webview2/) |
@@ -125,7 +126,42 @@ backup; see [sync and backup](sync-backup.md).
    Successful sign-in or account association then queries the account's keys
    and synchronizes local groups and prices. Full API key values are matched
    exactly against `/api/v1/keys`; names, masked values and group rates are
-   never used to guess a match. A server-capped page size is adopted from the
+   never used to guess a match. When the list leaves a Key unidentified,
+   Kedaya's `GET /v1/sub2api/key` can identify it on the same origin using
+   the configured API Key. The monitor reads `/api/v1/keys/:id` with the
+   panel session to verify ownership and requires both responses to agree
+   on a single routing group. Repeated uses of the same Key in a round
+   share the result only under the same effective network settings. This
+   works in a scheduled or one-time query before the Key makes a model
+   request, even when a previous round cached a panel Key ID. If the
+   endpoint responds with an unchallenged HTTP 404 or 405, the monitor
+   can use successful HTTP Chat, Responses and Anthropic model calls for
+   correlation. Other Key-info failures preserve the existing local
+   group and price. The provider's shared HTTP path captures the server's
+   `X-Client-Request-ID` only when the actual authentication headers match
+   the selected Key and the request remains on the panel origin. Capturing
+   the sample keeps the starting account generation without waiting for
+   its control lock; the monitor checks that generation before using or
+   committing it. No model probe is sent. The monitor queries the signed-in
+   user's usage with an exact request-ID filter,
+   ignores in-flight rows, validates the complete result and requires one
+   unique panel Key ID. It then rereads that Key's current details rather
+   than using a historical request's routed group. Missing or delayed usage
+   keeps the previous price and is retried by existing polling. A newer
+   normal request can replace a sample that remains unrecorded after one
+   polling interval. Changing that request ID preserves the account's usage
+   endpoint cooldown, including server Retry-After. WebSocket and special
+   task billing IDs do not establish this HTTP correlation.
+   Panel Key identities and pending request samples stay in the local
+   monitor file, scoped by account, origin, generation and a hash of the full
+   Key; neither full credentials nor group details are cached there.
+   Current Key info invalidates an older correlation when it disagrees with
+   the cached Key ID or the current routing group cannot be verified.
+   Restarting retains saved identities, while replacing a Key or signing
+   out makes old correlations ineligible. Normal background polling must
+   be enabled for automatic recovery; a one-time preview can also resolve
+   a captured request without enabling monitoring.
+   A server-capped page size is adopted from the
    first response; page size, total, page counts and item counts must stay
    consistent through later pages. Kedaya-style `group_ids` with one group
    identifies that group. Multiple routing groups cannot be represented by

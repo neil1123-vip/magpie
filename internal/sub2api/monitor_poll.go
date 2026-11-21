@@ -201,7 +201,7 @@ func (m *Monitor) pollAccount(ctx context.Context, previous MonitorAccount, targ
 	m.mu.Lock()
 	automatic := m.synchronize != nil
 	m.mu.Unlock()
-	var keyGroups map[string]Group
+	var keyGroups, identifiedKeyGroups map[string]Group
 	var keyGroupsErr error
 	if automatic {
 		var wanted []Key
@@ -212,6 +212,9 @@ func (m *Monitor) pollAccount(ctx context.Context, previous MonitorAccount, targ
 			keyGroups, keyGroupsErr = ReadKeyGroups(ctx, func(ctx context.Context, path string) ([]byte, error) {
 				return m.readPanel(ctx, account.SessionID, path, false)
 			}, wanted)
+			if keyGroupsErr == nil {
+				identifiedKeyGroups = m.readIdentifiedKeyGroups(ctx, targets, keyGroups)
+			}
 		}
 		noteAction("key-groups", keyGroupsErr)
 	}
@@ -249,8 +252,13 @@ func (m *Monitor) pollAccount(ctx context.Context, previous MonitorAccount, targ
 			}
 			verified := false
 			groupError := ""
+			requestID := monitorIdentity(account.SessionID, target.Site, key.Value, key.Context)
 			if automatic {
-				if group, ok := keyGroups[key.ID]; ok {
+				group, ok := keyGroups[key.ID]
+				if !ok {
+					group, ok = identifiedKeyGroups[requestID]
+				}
+				if ok {
 					groupError = group.Error
 					if groupError == "" {
 						groupID, groupName, verified = group.ID, group.Name, true
@@ -266,7 +274,6 @@ func (m *Monitor) pollAccount(ctx context.Context, previous MonitorAccount, targ
 				}
 			}
 			billingCount++
-			requestID := monitorIdentity(account.SessionID, target.Site, key.Value, key.Context)
 			result, exists := billing[requestID]
 			if !exists {
 				raw, readErr := m.request(ctx, account.SessionID, "billing:"+requestID, func(ctx context.Context) ([]byte, error) {

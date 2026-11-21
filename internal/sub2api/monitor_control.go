@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"sort"
 
@@ -266,7 +267,8 @@ func (m *Monitor) commitCandidate(ctx context.Context, ticket monitorTicket, acc
 			}
 		}
 		disk.snapshot.UpdatedAt = m.now()
-		body, err := json.Marshal(monitorDisk{Version: 2, Snapshot: disk.snapshot, Cooldowns: m.cool, Baselines: disk.baselines})
+		identities := mergeKeyIdentities(disk.keyIdentities, m.keyIdentities)
+		body, err := json.Marshal(monitorDisk{Version: 2, Snapshot: disk.snapshot, Cooldowns: m.cool, Baselines: disk.baselines, KeyIdentities: identities})
 		if err != nil {
 			return err
 		}
@@ -318,7 +320,7 @@ func (m *Monitor) reportNotification(ticket monitorTicket, changeID string, send
 				}
 			}
 		}
-		body, err := json.Marshal(monitorDisk{Version: 2, Snapshot: disk.snapshot, Cooldowns: disk.cool, Baselines: disk.baselines})
+		body, err := json.Marshal(monitorDisk{Version: 2, Snapshot: disk.snapshot, Cooldowns: disk.cool, Baselines: disk.baselines, KeyIdentities: mergeKeyIdentities(disk.keyIdentities, m.keyIdentities)})
 		if err != nil {
 			return err
 		}
@@ -380,10 +382,11 @@ func (m *Monitor) Preview(ctx context.Context, session string, generation uint64
 				hard[key] = value
 			}
 		}
-		if len(hard) == 0 {
+		identities := mergeKeyIdentities(disk.keyIdentities, m.keyIdentities)
+		if len(hard) == 0 && maps.Equal(identities, disk.keyIdentities) {
 			return nil
 		}
-		body, err := json.Marshal(monitorDisk{Version: 2, Snapshot: disk.snapshot, Cooldowns: hard, Baselines: disk.baselines})
+		body, err := json.Marshal(monitorDisk{Version: 2, Snapshot: disk.snapshot, Cooldowns: hard, Baselines: disk.baselines, KeyIdentities: identities})
 		if err != nil {
 			return err
 		}

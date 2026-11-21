@@ -1212,7 +1212,12 @@ func (p Provider) do(client *http.Client, req *http.Request) (*http.Response, er
 	}
 	req.Header.Del(ConversationHeader)
 	// the account's credential goes to its own origin only (redirect.go)
-	return Keyed(client).Do(req)
+	observe := p.sub2apiRequest(req)
+	res, err := Keyed(client).Do(req)
+	if observe != nil {
+		observe(res, err)
+	}
+	return res, err
 }
 
 // pluginsOff is the plugins' own ids of the plugin providers switched off

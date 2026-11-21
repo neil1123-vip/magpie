@@ -157,6 +157,9 @@ func Sub2APIServices() (*sub2api.Manager, *sub2api.Monitor, error) {
 		}
 		return session.ReadRaw(ctx, id, http.MethodGet, a.Base+path, nil)
 	})
+	monitor.SetKeyInfoReader(func(ctx context.Context, target sub2api.Target, key sub2api.Key) ([]byte, error) {
+		return readSub2APIKeyEndpoint(ctx, target, key, "/v1/sub2api/key")
+	})
 	monitor.SetGenerationGuard(session.WithGeneration)
 	monitor.SetTargetReader(func() ([]sub2api.Target, error) { return sub2apiTargets(session) })
 	monitor.SetSynchronizer(syncSub2APIAccount)
@@ -699,6 +702,7 @@ func sub2apiTarget(p Provider, a sub2api.AccountView) sub2api.Target {
 			t.RetainedKeyIDs = append(t.RetainedKeyIDs, key.ID)
 		}
 	}
+	sameKeySite := sameSub2APIKeySite(a.Base, p)
 	for _, key := range p.KeysOn() {
 		id := keyID(key.Key)
 		t.ActiveKeyIDs = append(t.ActiveKeyIDs, id)
@@ -706,7 +710,10 @@ func sub2apiTarget(p Provider, a sub2api.AccountView) sub2api.Target {
 		q := p
 		q.Key = key.Key
 		// Invalid settings fail this key's read, without stopping other accounts.
-		contextID, _ := sub2api.KeyNetworkContext(q.Via(context.Background()), a.Base+"/v1/sub2api/billing", sub2apiHeaders(q))
+		var contextID string
+		if sameKeySite {
+			contextID, _ = sub2api.KeyNetworkContext(q.Via(context.Background()), a.Base+"/v1/sub2api/billing", sub2apiHeaders(q))
+		}
 		observed := sub2api.Key{ID: id, Value: key.Key, Context: contextID}
 		if i >= 0 {
 			observed.GroupID, observed.GroupName = bindings[i].GroupID, bindings[i].GroupName
@@ -792,6 +799,10 @@ func Sub2APIPreviewTargets(sessionID, providerID, expected, version string, gene
 }
 
 func readSub2APIBilling(ctx context.Context, target sub2api.Target, key sub2api.Key) ([]byte, error) {
+	return readSub2APIKeyEndpoint(ctx, target, key, "/v1/sub2api/billing")
+}
+
+func readSub2APIKeyEndpoint(ctx context.Context, target sub2api.Target, key sub2api.Key, path string) ([]byte, error) {
 	p, err := panelProvider(target.ID)
 	if err != nil {
 		return nil, err
@@ -823,15 +834,16 @@ func readSub2APIBilling(ctx context.Context, target sub2api.Target, key sub2api.
 		return nil, ErrSub2APIConflict
 	}
 	p.Key = key.Value
-	endpoint := a.Base + "/v1/sub2api/billing"
-	actual, err := sub2api.KeyNetworkContext(p.Via(ctx), endpoint, sub2apiHeaders(p))
+	ctx, headers := p.Via(ctx), sub2apiHeaders(p)
+	endpoint := a.Base + path
+	actual, err := sub2api.KeyNetworkContext(ctx, endpoint, headers)
 	if err != nil {
 		return nil, err
 	}
 	if key.Context == "" || actual != key.Context {
 		return nil, ErrSub2APIConflict
 	}
-	return sub2api.FetchKey(p.Via(ctx), http.MethodGet, endpoint, key.Value, sub2apiHeaders(p))
+	return sub2api.FetchKey(ctx, http.MethodGet, endpoint, key.Value, headers)
 }
 
 // ApplySub2APIRate supports the legacy source-wide rate action.

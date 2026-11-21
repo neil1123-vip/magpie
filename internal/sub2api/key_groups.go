@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+const multipleKeyGroups = "Sub2API key uses multiple routing groups; automatic group and price synchronization is unavailable"
+
 // ReadKeyGroups matches complete panel keys without exposing them to its caller.
 func ReadKeyGroups(ctx context.Context, read func(context.Context, string) ([]byte, error), wanted []Key) (map[string]Group, error) {
 	ids := make(map[string]string)
@@ -233,7 +235,7 @@ func parseKeyGroup(item any) (string, Group, error) {
 		}
 		if len(list) > 1 {
 			// The billing endpoint reports the primary group, not each request's route.
-			group.Error = "Sub2API key uses multiple routing groups; automatic group and price synchronization is unavailable"
+			group.Error = multipleKeyGroups
 		}
 	}
 	if group.ID == "" {
